@@ -24,8 +24,5 @@ permissions:
   # label to managed (FUL-426 apk-listener)
   issues: write
 
-  # Trigger and manage GitHub Actions workflows
-  workflows: write
-
 repositories:
   - stereo

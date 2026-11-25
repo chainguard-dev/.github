@@ -25,8 +25,5 @@ permissions:
   # skip:<identity> halt label.
   issues: write
 
-  # Trigger and manage GitHub Actions workflows
-  workflows: write
-
 repositories:
   - stereo

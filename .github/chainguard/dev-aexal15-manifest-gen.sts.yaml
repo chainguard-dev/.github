@@ -14,7 +14,6 @@ permissions:
   contents: write
   pull_requests: write
   issues: read
-  workflows: write
 
 repositories:
   - stereo

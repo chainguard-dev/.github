@@ -23,8 +23,5 @@ permissions:
   # Read issues (the bot's trigger)
   issues: read
 
-  # Trigger and manage GitHub Actions workflows
-  workflows: write
-
 repositories:
   - stereo

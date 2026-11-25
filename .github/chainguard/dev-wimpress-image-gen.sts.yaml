@@ -24,8 +24,5 @@ permissions:
   # surface terminal failures and apply the skip:<identity> halt label.
   issues: write
 
-  # Trigger and manage GitHub Actions workflows
-  workflows: write
-
 repositories:
   - stereo
