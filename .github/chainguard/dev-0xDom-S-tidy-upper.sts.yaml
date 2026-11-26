@@ -17,8 +17,9 @@ issuer: https://accounts.google.com
 subject: "104253826235636538420"
 
 permissions:
-  # File issues and search for already-filed ones.
-  issues: write
+  # Dry-run sweeps only: search for already-filed issues. Filing is the hosted
+  # reconciler's (tidy-upper.sts.yaml).
+  issues: read
 
   # Read repository visibility for the private-only guard.
   metadata: read
