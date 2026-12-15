@@ -25,8 +25,5 @@ permissions:
   # files for manifest-gen when the main APK is unpublished.
   issues: write
 
-  # Trigger and manage GitHub Actions workflows
-  workflows: write
-
 repositories:
   - stereo
