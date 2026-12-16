@@ -158,6 +158,10 @@ func TestEntryRules(t *testing.T) {
 		{"expired with a reason", "    reason: x\n    until: \"2027-01-14\"\n", "expired on 2027-01-14"},
 		{"bad date", "    grandfathered: x\n    until: soon\n", "not YYYY-MM-DD"},
 		{"unknown field", "    reason: x\n    owner: y\n", "decoding the allowlist"},
+		{"capitalized reason that isn't a string", "    Reason: true\n", `has key "Reason"`},
+		{"capitalized holder that isn't a string", "    Grandfathered: 5\n    until: \"2027-03-31\"\n", `has key "Grandfathered"`},
+		{"capitalized string reason", "    Reason: x\n", `has key "Reason"`},
+		{"keys differing only in case", "    reason: x\n    REASON: y\n", `has key "REASON"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			errs, _ := check(snap(map[string]string{"bot": writer}, head+tc.entry), nil, today)
@@ -274,5 +278,30 @@ func TestIgnoresAncestorWorkspace(t *testing.T) {
 	}
 	if !strings.Contains(out, "::error file=") || !strings.Contains(out, "bot can grant") {
 		t.Errorf("GOWORK=off: want an error annotation for bot, got:\n%s", out)
+	}
+}
+
+// The typed decode matches keys case-insensitively, so a caller key in another
+// case would still bind the caller. The allowlist takes only canonical keys,
+// at every level.
+func TestRefusesNonCanonicalKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, allow, want string
+	}{
+		{"top level", strings.Replace(listed, "write:", "Write:", 1), `the allowlist has key "Write"`},
+		{"caller", strings.Replace(listed, "      subject:", "      Subject:", 1), `bot's caller has key "Subject"`},
+		{"entry", strings.Replace(listed, "    grants:", "    Grants:", 1), `bot has key "Grants"`},
+		{"canonical", listed, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			errs, _ := check(snap(map[string]string{"bot": writer}, tc.allow), nil, today)
+			got := messages(errs)
+			if tc.want == "" && got != "" {
+				t.Errorf("want no errors, got:\n%s", got)
+			}
+			if tc.want != "" && !strings.Contains(got, tc.want) {
+				t.Errorf("want %q, got:\n%s", tc.want, got)
+			}
+		})
 	}
 }

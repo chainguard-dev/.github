@@ -362,23 +362,55 @@ func check(cand, base *snapshot, today time.Time) (errs, warns []finding) {
 	return errs, warns
 }
 
-// textFields checks that each entry's reason, grandfathered and until are
-// YAML strings. Decoding into a typed struct would turn `reason: true` into
-// the string "true", which says nothing about why the grant is needed.
+// textFields checks the allowlist's keys and text fields before the typed
+// decode is trusted. The typed decode matches keys case-insensitively and
+// coerces scalars, so `Reason: true` would decode as the reason "true". So
+// every key must be spelled exactly as its field's JSON name, and an entry's
+// reason, grandfathered and until must be YAML strings.
 func textFields(raw []byte) error {
-	var generic struct {
-		Write map[string]map[string]any `json:"write"`
-	}
+	var generic map[string]any
 	if err := yaml.Unmarshal(raw, &generic); err != nil {
 		return err
 	}
-	for name, fields := range generic.Write {
+	if err := canonicalKeys("the allowlist", generic, reflect.TypeFor[allowlist]()); err != nil {
+		return err
+	}
+	write, _ := generic["write"].(map[string]any)
+	for name, v := range write {
+		fields, ok := v.(map[string]any)
+		if !ok {
+			return fmt.Errorf("%s must be a mapping, got %v", name, v)
+		}
+		if err := canonicalKeys(name, fields, reflect.TypeFor[entry]()); err != nil {
+			return err
+		}
+		if c, ok := fields["caller"].(map[string]any); ok {
+			if err := canonicalKeys(name+"'s caller", c, reflect.TypeFor[caller]()); err != nil {
+				return err
+			}
+		}
 		for _, key := range []string{"reason", "grandfathered", "until"} {
 			if v, ok := fields[key]; ok {
 				if _, isString := v.(string); !isString {
 					return fmt.Errorf("%s's %s must be a string, got %v", name, key, v)
 				}
 			}
+		}
+	}
+	return nil
+}
+
+// canonicalKeys fails a key of m that isn't exactly the JSON name of one of
+// t's fields.
+func canonicalKeys(what string, m map[string]any, t reflect.Type) error {
+	names := make(map[string]struct{}, t.NumField())
+	for f := range t.Fields() {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		names[name] = struct{}{}
+	}
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		if _, ok := names[k]; !ok {
+			return fmt.Errorf("%s has key %q, which is not one of its field names", what, k)
 		}
 	}
 	return nil
