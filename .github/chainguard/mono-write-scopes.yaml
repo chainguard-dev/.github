@@ -6,11 +6,11 @@
 # (caller: the policy's issuer, subject, audience, claim_pattern, app and
 # caller_repository fields, as the policy writes them), what it grants on mono,
 # and why it needs to write. A policy reaches mono when its repositories name
-# mono, its repository_ids hold mono's ID, it sets caller_repository without
-# pinning claim_pattern.repository_id to another repository's ID, or it names
-# no repositories, which Octo STS reads as every repository. A policy with no
-# permissions grants "installation default": Octo STS then requests an empty
-# permission set. GitHub documents an omitted set as all of the
+# mono, its repository_ids hold mono's ID, it sets caller_repository (whatever
+# its claim_pattern says, since Octo STS matches the claim's text but scopes
+# the token from its parsed value), or it names no repositories, which Octo
+# STS reads as every repository. A policy with no permissions grants
+# "installation default": Octo STS then requests an empty permission set. GitHub documents an omitted set as all of the
 # installation's permissions and doesn't document an empty one, so the check
 # treats it as that as a precaution until the behavior is verified.
 #

@@ -7,11 +7,13 @@
 #
 # chainguard-dev/infra's "Mono write scopes" org ruleset requires this file
 # as a workflow pinned to main, so the run that gates a merge is main's copy
-# even when a pull request edits this file. The checker comes from main too,
-# so a pull request supplies only data: the checker reads its merge commit's
-# .github/chainguard as Git objects and never executes anything from that
-# checkout. The job has no secrets and only contents: read. It has
-# no path filter, so it reports on every pull request.
+# even when a pull request edits this file. The deciding job's checker comes
+# from main too, so a pull request supplies it only data: the checker reads
+# the merge commit's .github/chainguard as Git objects and never executes
+# anything from that checkout. A separate job builds and tests the pull
+# request's own checker, so a broken one fails before merge, and decides
+# nothing. Neither job has secrets, and each has only contents: read. There
+# is no path filter, so both report on every pull request.
 name: Mono write scopes
 on:
   pull_request:
@@ -112,3 +114,49 @@ jobs:
       - name: Check main's policies
         if: ${{ github.event_name == 'push' }}
         run: go -C "${CHECKER}" run . "${GITHUB_WORKSPACE}/trusted" refs/heads/main
+
+  # The job above builds main's checker, so a pull request that breaks the
+  # checker would pass it, and the next run on main would fail before it could
+  # check even the pull request reverting the break. This job builds and tests
+  # the pull request's own checker and workflow instead. It runs code from the
+  # pull request, so it gets no secrets, a read-only token that the checkout
+  # doesn't keep, and no part in the policy decision above, which still runs
+  # from main.
+  candidate-checker:
+    if: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read # Clone the repository
+    name: Candidate checker
+    runs-on: ubuntu-latest
+    env:
+      CANDIDATE_CHECKER: candidate/.github/scripts/mono-write-scopes
+      GOWORK: "off"
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            go.dev:443
+            dl.google.com:443
+            proxy.golang.org:443
+            release-assets.githubusercontent.com:443
+            storage.googleapis.com:443
+            sum.golang.org:443
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - uses: chainguard-actions/actions-setup-go@a23f604fa6ac04bc887d814b1cf828c9fbaf51a7 # v7.0.0
+        with:
+          go-version-file: ${{ env.CANDIDATE_CHECKER }}/go.mod
+          cache: false
+
+      - name: Build and test the pull request's checker
+        run: |
+          set -euo pipefail
+          go -C "${CANDIDATE_CHECKER}" vet ./...
+          go -C "${CANDIDATE_CHECKER}" test ./...

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,7 +60,8 @@ func TestReach(t *testing.T) {
 		{"the caller's repository", writer + "caller_repository: true\nclaim_pattern:\n  repository_owner_id: \"5\"\n", true},
 		{"the caller's repository pinned to mono", writer + "caller_repository: true\nclaim_pattern:\n  repository_owner_id: \"5\"\n  repository_id: \"411469677\"\n", true},
 		{"the caller's repository pinned by a pattern", writer + "caller_repository: true\nclaim_pattern:\n  repository_owner_id: \"5\"\n  repository_id: \"1|411469677\"\n", true},
-		{"the caller's repository pinned to another ID", writer + "caller_repository: true\nclaim_pattern:\n  repository_owner_id: \"5\"\n  repository_id: \"1\"\n", false},
+		{"the caller's repository pinned to another ID", writer + "caller_repository: true\nclaim_pattern:\n  repository_owner_id: \"5\"\n  repository_id: \"1\"\n", true},
+		{"the caller's repository pinned to mono's ID with a leading zero", writer + "caller_repository: true\nclaim_pattern:\n  repository_owner_id: \"5\"\n  repository_id: \"0411469677\"\n", true},
 		{"other repositories", writer + "repositories: [stereo]\n", false},
 		{"other repository IDs", writer + "repository_ids: [1, 2]\n", false},
 		{"read only", "issuer: x\nsubject: \"1\"\npermissions:\n  contents: read\n", false},
@@ -335,5 +337,65 @@ func TestRefusesNonStringKeys(t *testing.T) {
 				t.Errorf("want %q, got:\n%s", tc.want, got)
 			}
 		})
+	}
+}
+
+// The pull request's own checker must be built and tested before merge, in a
+// job that runs only on pull requests, holds nothing but a read-only token
+// the checkout doesn't keep, and is separate from the job that decides, which
+// must still build main's checker.
+func TestWorkflowTestsCandidateCheckerInIsolation(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "workflows", "mono-write-scopes.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			If          string            `json:"if"`
+			Permissions map[string]string `json:"permissions"`
+			Env         map[string]string `json:"env"`
+			Steps       []struct {
+				Uses string         `json:"uses"`
+				With map[string]any `json:"with"`
+				Run  string         `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	job, ok := wf.Jobs["candidate-checker"]
+	if !ok {
+		t.Fatal("no candidate-checker job")
+	}
+	if !strings.Contains(job.If, "github.event_name == 'pull_request'") {
+		t.Errorf("candidate-checker if: got = %q, want it limited to pull requests", job.If)
+	}
+	if !maps.Equal(job.Permissions, map[string]string{"contents": "read"}) {
+		t.Errorf("candidate-checker permissions: got = %v, want = map[contents:read]", job.Permissions)
+	}
+	if got := job.Env["GOWORK"]; got != "off" {
+		t.Errorf("candidate-checker env GOWORK: got = %q, want = %q", got, "off")
+	}
+	if !strings.HasPrefix(job.Env["CANDIDATE_CHECKER"], "candidate/") {
+		t.Errorf("candidate-checker builds %q, want the pull request's checkout", job.Env["CANDIDATE_CHECKER"])
+	}
+	var tested bool
+	for _, step := range job.Steps {
+		if strings.HasPrefix(step.Uses, "actions/checkout@") && step.With["persist-credentials"] != false {
+			t.Errorf("candidate checkout persist-credentials: got = %v, want = false", step.With["persist-credentials"])
+		}
+		if strings.Contains(step.Run, `go -C "${CANDIDATE_CHECKER}" test ./...`) {
+			tested = true
+		}
+		if strings.Contains(step.Run, "secrets.") || strings.Contains(step.Run, "-base") {
+			t.Errorf("candidate-checker step must neither read secrets nor decide policy: %q", step.Run)
+		}
+	}
+	if !tested {
+		t.Error("candidate-checker never tests the pull request's checker")
+	}
+	if got := wf.Jobs["mono-write-scopes"].Env["CHECKER"]; strings.HasPrefix(got, "candidate/") {
+		t.Errorf("mono-write-scopes builds %q; the deciding job must build main's checker", got)
 	}
 }

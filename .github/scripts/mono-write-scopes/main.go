@@ -111,13 +111,16 @@ func callerOf(p *octosts.OrgTrustPolicy) caller {
 
 // reachesMono reports whether the policy can issue a token for mono. With
 // neither repositories nor repository_ids, Octo STS scopes the token to every
-// repository the app is installed on; caller_repository scopes it to the
-// calling repository's verified repository_id claim, which can be mono's
-// unless the policy pins that claim to another repository's ID.
+// repository the app is installed on. caller_repository scopes it to the
+// calling repository's repository_id claim, and always counts as reaching
+// mono: Octo STS matches claim_pattern against the claim's text and scopes
+// the token from a separate decode of the claims, so a pattern naming another
+// ID can still admit mono's ("0411469677" parses to mono's ID, and a
+// case-variant claim key can carry a second value).
 func reachesMono(p *octosts.OrgTrustPolicy) bool {
 	switch {
 	case p.CallerRepository:
-		return !pinsOtherRepository(p.ClaimPattern["repository_id"])
+		return true
 	case len(p.RepositoryIDs) > 0:
 		return slices.Contains(p.RepositoryIDs, monoID)
 	case len(p.Repositories) > 0:
@@ -125,17 +128,6 @@ func reachesMono(p *octosts.OrgTrustPolicy) bool {
 	default:
 		return true
 	}
-}
-
-// pinsOtherRepository reports whether a repository_id claim pattern matches
-// exactly one ID, not mono's. Octo STS anchors claim patterns, so a pattern
-// of digits alone matches only that string. Any other pattern might match
-// mono's ID and counts as reaching it.
-func pinsOtherRepository(pattern string) bool {
-	if pattern == "" || strings.Trim(pattern, "0123456789") != "" {
-		return false
-	}
-	return pattern != strconv.FormatInt(monoID, 10)
 }
 
 // grants lists every permission above read, as "name: level". A level GitHub
