@@ -4,21 +4,18 @@
 # An org trust policy here can grant write on chainguard-dev/mono without any
 # review from mono, which checks only its own .github/chainguard/. This holds
 # every such grant to .github/chainguard/mono-write-scopes.yaml (IE-2763).
+#
+# pull_request_target runs this file and the checker from main, so a pull
+# request can't swap either for a no-op: it supplies only the policies and the
+# allowlist, which the checker reads as data and never executes. The job has
+# no secrets, no token beyond contents: read, and no path filter, so it
+# reports on every pull request and can be a required check.
 name: Mono write scopes
 on:
-  pull_request:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] -- the checkout of the pull request is read as data by main's checker; nothing from it runs.
     branches: ['main']
-    paths:
-      - '.github/chainguard/**'
-      - '.github/scripts/mono_write_scopes*.py'
-      - '.github/workflows/mono-write-scopes.yaml'
-
   push:
     branches: ['main']
-    paths:
-      - '.github/chainguard/**'
-      - '.github/scripts/mono_write_scopes*.py'
-      - '.github/workflows/mono-write-scopes.yaml'
 
 permissions: {}
 
@@ -28,6 +25,8 @@ jobs:
       contents: read # Clone the repository
     name: Mono write scopes
     runs-on: ubuntu-latest
+    env:
+      CHECKER: trusted/.github/scripts/mono-write-scopes
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -35,15 +34,39 @@ jobs:
           allowed-endpoints: >
             api.github.com:443
             github.com:443
+            go.dev:443
+            dl.google.com:443
+            proxy.golang.org:443
+            release-assets.githubusercontent.com:443
+            storage.googleapis.com:443
+            sum.golang.org:443
 
-      - name: Check out code
+      # On pull_request_target this is main, not the pull request.
+      - name: Check out the checker from main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: trusted
           persist-credentials: false
 
-      # yq and python3 come with GitHub's Ubuntu runner image.
-      - name: Test the check
-        run: python3 -m unittest discover -s .github/scripts -p 'mono_write_scopes_test.py'
+      - name: Check out the pull request's policies
+        if: ${{ github.event_name == 'pull_request_target' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+          sparse-checkout: .github/chainguard
+          sparse-checkout-cone-mode: true
+
+      - uses: chainguard-actions/actions-setup-go@a23f604fa6ac04bc887d814b1cf828c9fbaf51a7 # v7.0.0
+        with:
+          go-version-file: ${{ env.CHECKER }}/go.mod
+          cache: false
+
+      - name: Test the checker
+        run: go -C "${CHECKER}" test ./...
 
       - name: Check the policies that can write to mono
-        run: python3 .github/scripts/mono_write_scopes.py .github/chainguard .github/chainguard/mono-write-scopes.yaml
+        env:
+          DATA: ${{ github.event_name == 'pull_request_target' && 'candidate' || 'trusted' }}
+        run: go -C "${CHECKER}" run . "${GITHUB_WORKSPACE}/${DATA}/.github/chainguard" "${GITHUB_WORKSPACE}/${DATA}/.github/chainguard/mono-write-scopes.yaml"
