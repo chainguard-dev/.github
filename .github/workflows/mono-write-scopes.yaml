@@ -10,9 +10,9 @@
 # even when a pull request edits this file. The deciding job's checker comes
 # from main too, so a pull request supplies it only data: the checker reads
 # the merge commit's .github/chainguard as Git objects and never executes
-# anything from that checkout. A separate job builds and tests the pull
-# request's own checker, so a broken one fails before merge, and decides
-# nothing. Neither job has secrets, and each has only contents: read. There
+# anything from that checkout. A separate job writes the pull request's own
+# checker from the merge commit's objects, with the same script, then builds
+# and tests it, so a broken one fails before merge; it decides nothing. Neither job has secrets, and each has only contents: read. There
 # is no path filter, so both report on every pull request.
 name: Mono write scopes
 on:
@@ -63,12 +63,17 @@ jobs:
           git -C trusted fetch -q --depth=1 --no-tags "${REPOSITORY_URL}" +refs/heads/main:refs/heads/main
 
       # The checker's tests read this workflow, so it's written too, each
-      # file at its path in the repository.
-      - name: Write the checker from main's objects
+      # file at its path in the repository. The candidate-checker job runs
+      # this same script on the pull request's merge commit, so a tree this
+      # refuses there (a symlink, a submodule) fails before it can reach main.
+      - name: Write the checker from Git objects
+        env:
+          OBJECTS: trusted
+          REF: refs/heads/main
         run: |
           set -euo pipefail
           mkdir source
-          git -C trusted ls-tree -r -z refs/heads/main -- .github/scripts/mono-write-scopes/ .github/workflows/mono-write-scopes.yaml |
+          git -C "${OBJECTS}" ls-tree -r -z "${REF}" -- .github/scripts/mono-write-scopes/ .github/workflows/mono-write-scopes.yaml |
             while IFS= read -r -d '' record; do
               read -r mode _ oid <<<"${record%%$'\t'*}"
               path=${record#*$'\t'}
@@ -77,7 +82,7 @@ jobs:
                 exit 1
               fi
               mkdir -p "source/$(dirname "${path}")"
-              git -C trusted cat-file blob "${oid}" >"source/${path}"
+              git -C "${OBJECTS}" cat-file blob "${oid}" >"source/${path}"
             done
           test -f "${CHECKER}/go.mod"
 
@@ -129,7 +134,7 @@ jobs:
     name: Candidate checker
     runs-on: ubuntu-latest
     env:
-      CANDIDATE_CHECKER: candidate/.github/scripts/mono-write-scopes
+      CHECKER: source/.github/scripts/mono-write-scopes
       GOWORK: "off"
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -145,18 +150,41 @@ jobs:
             storage.googleapis.com:443
             sum.golang.org:443
 
+      # Only the checkout's Git objects are used: the checker is written from
+      # them exactly as the job above writes main's, so this job builds the
+      # bytes, and refuses the modes, that the job above will after merge.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: candidate
           persist-credentials: false
 
+      - name: Write the checker from Git objects
+        env:
+          OBJECTS: candidate
+          REF: HEAD
+        run: |
+          set -euo pipefail
+          mkdir source
+          git -C "${OBJECTS}" ls-tree -r -z "${REF}" -- .github/scripts/mono-write-scopes/ .github/workflows/mono-write-scopes.yaml |
+            while IFS= read -r -d '' record; do
+              read -r mode _ oid <<<"${record%%$'\t'*}"
+              path=${record#*$'\t'}
+              if [[ "${mode}" != 100644 && "${mode}" != 100755 ]]; then
+                echo "::error::${path} is not a regular file (mode ${mode})"
+                exit 1
+              fi
+              mkdir -p "source/$(dirname "${path}")"
+              git -C "${OBJECTS}" cat-file blob "${oid}" >"source/${path}"
+            done
+          test -f "${CHECKER}/go.mod"
+
       - uses: chainguard-actions/actions-setup-go@a23f604fa6ac04bc887d814b1cf828c9fbaf51a7 # v7.0.0
         with:
-          go-version-file: ${{ env.CANDIDATE_CHECKER }}/go.mod
+          go-version-file: ${{ env.CHECKER }}/go.mod
           cache: false
 
       - name: Build and test the pull request's checker
         run: |
           set -euo pipefail
-          go -C "${CANDIDATE_CHECKER}" vet ./...
-          go -C "${CANDIDATE_CHECKER}" test ./...
+          go -C "${CHECKER}" vet ./...
+          go -C "${CHECKER}" test ./...

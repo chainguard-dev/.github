@@ -274,40 +274,55 @@ func TestWorkflowComparesWithBase(t *testing.T) {
 	}
 }
 
-// The checker is written from main's objects, never checked out: an
-// attribute merged into main that changes a checkout's bytes must not change
-// what the workflow builds, or the run on the pull request removing it.
+// The checker is written from Git objects, never checked out: an attribute
+// merged into main that changes a checkout's bytes must not change what the
+// workflow builds, or the run on the pull request removing it. The
+// candidate-checker job writes the pull request's checker with the same
+// script, so a tree the deciding job would refuse after merge, such as a
+// symlink that vet and test can follow, fails on the pull request first.
 func TestWorkflowWritesCheckerFromObjects(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "workflows", "mono-write-scopes.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	type step struct {
+		Name string            `json:"name"`
+		Uses string            `json:"uses"`
+		With map[string]any    `json:"with"`
+		Env  map[string]string `json:"env"`
+		Run  string            `json:"run"`
+	}
 	var wf struct {
 		Jobs map[string]struct {
 			Env   map[string]string `json:"env"`
-			Steps []struct {
-				Name string         `json:"name"`
-				Uses string         `json:"uses"`
-				With map[string]any `json:"with"`
-				Run  string         `json:"run"`
-			} `json:"steps"`
+			Steps []step            `json:"steps"`
 		} `json:"jobs"`
 	}
 	if err := yaml.Unmarshal(raw, &wf); err != nil {
 		t.Fatal(err)
 	}
-	job := wf.Jobs["mono-write-scopes"]
-	var script string
-	for _, step := range job.Steps {
-		if strings.HasPrefix(step.Uses, "actions/checkout@") && step.With["path"] != "candidate" {
-			t.Errorf("step %q checks out %v; only the candidate may be checked out", step.Name, step.With["path"])
+	writer := func(t *testing.T, job string) step {
+		t.Helper()
+		for _, s := range wf.Jobs[job].Steps {
+			if s.Name == "Write the checker from Git objects" {
+				return s
+			}
 		}
-		if step.Name == "Write the checker from main's objects" {
-			script = step.Run
+		t.Fatalf("%s: no step writes the checker from Git objects", job)
+		return step{}
+	}
+	for _, s := range wf.Jobs["mono-write-scopes"].Steps {
+		if strings.HasPrefix(s.Uses, "actions/checkout@") && s.With["path"] != "candidate" {
+			t.Errorf("step %q checks out %v; only the candidate may be checked out", s.Name, s.With["path"])
 		}
 	}
-	if script == "" {
-		t.Fatal("no step writes the checker from main's objects")
+	trusted, candidate := writer(t, "mono-write-scopes"), writer(t, "candidate-checker")
+	if trusted.Run != candidate.Run {
+		t.Errorf("the two jobs write the checker with different scripts:\n%s\n---\n%s", trusted.Run, candidate.Run)
+	}
+	if wf.Jobs["mono-write-scopes"].Env["CHECKER"] != wf.Jobs["candidate-checker"].Env["CHECKER"] {
+		t.Errorf("CHECKER: mono-write-scopes %q, candidate-checker %q; both jobs must build what the script writes",
+			wf.Jobs["mono-write-scopes"].Env["CHECKER"], wf.Jobs["candidate-checker"].Env["CHECKER"])
 	}
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash is not on PATH")
@@ -322,56 +337,77 @@ func TestWorkflowWritesCheckerFromObjects(t *testing.T) {
 		{"100644", ".github/workflows/mono-write-scopes.yaml", "name: x\n"},
 		{"100644", ".github/workflows/other.yaml", "name: y\n"},
 	}
-	materialize := func(t *testing.T, files ...file) (string, error) {
-		t.Helper()
-		ws := t.TempDir()
-		trusted := filepath.Join(ws, "trusted")
-		gitFixture(t, ws, "", nil, "init", "-q", trusted)
-		gitFixture(t, trusted, "", nil, "update-ref", "refs/heads/main", commit(t, trusted, files...))
-		cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
-		cmd.Dir = ws
-		cmd.Env = append(os.Environ(), "CHECKER="+job.Env["CHECKER"], "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return ws, fmt.Errorf("%w: %s", err, out)
-		}
-		return ws, nil
-	}
 
-	t.Run("writes the blobs", func(t *testing.T) {
-		ws, err := materialize(t, tree...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		checkout := filepath.Join(ws, "checkout")
-		gitFixture(t, ws, "", nil, "clone", "-q", "--branch", "main", "trusted", checkout)
-		checkedOut, err := os.ReadFile(filepath.Join(checkout, ".github/scripts/mono-write-scopes/main.go"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(checkedOut) == source {
-			t.Fatal("the fixture needs a checkout that differs from the blob")
-		}
-		for _, f := range tree {
-			path := filepath.Join(ws, "source", f.path)
-			got, err := os.ReadFile(path)
-			switch {
-			case f.path == ".gitattributes" || f.path == ".github/workflows/other.yaml":
-				if err == nil {
-					t.Errorf("%s: written, want only the checker and its workflow", f.path)
+	for _, job := range []string{"mono-write-scopes", "candidate-checker"} {
+		t.Run(job, func(t *testing.T) {
+			w := writer(t, job)
+			// materialize commits files to the repository the step reads,
+			// at the ref it reads, and runs the step as the job would.
+			materialize := func(t *testing.T, files ...file) (string, error) {
+				t.Helper()
+				ws := t.TempDir()
+				repo := filepath.Join(ws, w.Env["OBJECTS"])
+				gitFixture(t, ws, "", nil, "init", "-q", repo)
+				gitFixture(t, repo, "", nil, "symbolic-ref", "HEAD", "refs/heads/main")
+				gitFixture(t, repo, "", nil, "update-ref", "refs/heads/main", commit(t, repo, files...))
+				if got := gitFixture(t, repo, "", nil, "rev-parse", "--symbolic-full-name", w.Env["REF"]); got != "refs/heads/main" {
+					t.Fatalf("REF %q resolves to %q, want the fixture commit", w.Env["REF"], got)
 				}
-			case err != nil:
-				t.Errorf("%s: %v", f.path, err)
-			case string(got) != f.body:
-				t.Errorf("%s: got = %q, want = %q", f.path, got, f.body)
+				cmd := exec.CommandContext(t.Context(), "bash", "-c", w.Run)
+				cmd.Dir = ws
+				cmd.Env = append(os.Environ(), "CHECKER="+wf.Jobs[job].Env["CHECKER"], "OBJECTS="+w.Env["OBJECTS"], "REF="+w.Env["REF"],
+					"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					return ws, fmt.Errorf("%w: %s", err, out)
+				}
+				return ws, nil
 			}
-		}
-	})
 
-	t.Run("refuses a symlink", func(t *testing.T) {
-		linked := append(slices.Clone(tree), file{"120000", ".github/scripts/mono-write-scopes/link.go", "/etc/passwd"})
-		if _, err := materialize(t, linked...); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
-			t.Errorf("want a refused symlink, got %v", err)
-		}
-	})
+			t.Run("writes the blobs", func(t *testing.T) {
+				ws, err := materialize(t, tree...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkout := filepath.Join(ws, "checkout")
+				gitFixture(t, ws, "", nil, "clone", "-q", "--branch", "main", w.Env["OBJECTS"], checkout)
+				checkedOut, err := os.ReadFile(filepath.Join(checkout, ".github/scripts/mono-write-scopes/main.go"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(checkedOut) == source {
+					t.Fatal("the fixture needs a checkout that differs from the blob")
+				}
+				for _, f := range tree {
+					path := filepath.Join(ws, "source", f.path)
+					got, err := os.ReadFile(path)
+					switch {
+					case f.path == ".gitattributes" || f.path == ".github/workflows/other.yaml":
+						if err == nil {
+							t.Errorf("%s: written, want only the checker and its workflow", f.path)
+						}
+					case err != nil:
+						t.Errorf("%s: %v", f.path, err)
+					case string(got) != f.body:
+						t.Errorf("%s: got = %q, want = %q", f.path, got, f.body)
+					}
+				}
+			})
+
+			// A link inside the tree, as notes.txt -> go.mod, would pass
+			// vet and test on a checkout, then fail the deciding job on
+			// main, where it is refused.
+			for name, link := range map[string]file{
+				"refuses a symlink out of the tree": {"120000", ".github/scripts/mono-write-scopes/link.go", "/etc/passwd"},
+				"refuses a symlink within the tree": {"120000", ".github/scripts/mono-write-scopes/notes.txt", "go.mod"},
+			} {
+				t.Run(name, func(t *testing.T) {
+					linked := append(slices.Clone(tree), link)
+					if _, err := materialize(t, linked...); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+						t.Errorf("want a refused symlink, got %v", err)
+					}
+				})
+			}
+		})
+	}
 }

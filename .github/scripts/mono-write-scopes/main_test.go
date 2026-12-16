@@ -355,14 +355,25 @@ func TestWorkflowTestsCandidateCheckerInIsolation(t *testing.T) {
 			Permissions map[string]string `json:"permissions"`
 			Env         map[string]string `json:"env"`
 			Steps       []struct {
-				Uses string         `json:"uses"`
-				With map[string]any `json:"with"`
-				Run  string         `json:"run"`
+				Name string            `json:"name"`
+				Uses string            `json:"uses"`
+				With map[string]any    `json:"with"`
+				Env  map[string]string `json:"env"`
+				Run  string            `json:"run"`
 			} `json:"steps"`
 		} `json:"jobs"`
 	}
 	if err := yaml.Unmarshal(raw, &wf); err != nil {
 		t.Fatal(err)
+	}
+	// writesFrom returns the Git directory a job's checker is written from.
+	writesFrom := func(job string) string {
+		for _, step := range wf.Jobs[job].Steps {
+			if step.Name == "Write the checker from Git objects" {
+				return step.Env["OBJECTS"]
+			}
+		}
+		return ""
 	}
 	job, ok := wf.Jobs["candidate-checker"]
 	if !ok {
@@ -377,15 +388,15 @@ func TestWorkflowTestsCandidateCheckerInIsolation(t *testing.T) {
 	if got := job.Env["GOWORK"]; got != "off" {
 		t.Errorf("candidate-checker env GOWORK: got = %q, want = %q", got, "off")
 	}
-	if !strings.HasPrefix(job.Env["CANDIDATE_CHECKER"], "candidate/") {
-		t.Errorf("candidate-checker builds %q, want the pull request's checkout", job.Env["CANDIDATE_CHECKER"])
+	if got := writesFrom("candidate-checker"); got != "candidate" {
+		t.Errorf("candidate-checker writes its checker from %q, want the pull request's checkout", got)
 	}
 	var tested bool
 	for _, step := range job.Steps {
 		if strings.HasPrefix(step.Uses, "actions/checkout@") && step.With["persist-credentials"] != false {
 			t.Errorf("candidate checkout persist-credentials: got = %v, want = false", step.With["persist-credentials"])
 		}
-		if strings.Contains(step.Run, `go -C "${CANDIDATE_CHECKER}" test ./...`) {
+		if strings.Contains(step.Run, `go -C "${CHECKER}" test ./...`) {
 			tested = true
 		}
 		if strings.Contains(step.Run, "secrets.") || strings.Contains(step.Run, "-base") {
@@ -395,7 +406,7 @@ func TestWorkflowTestsCandidateCheckerInIsolation(t *testing.T) {
 	if !tested {
 		t.Error("candidate-checker never tests the pull request's checker")
 	}
-	if got := wf.Jobs["mono-write-scopes"].Env["CHECKER"]; strings.HasPrefix(got, "candidate/") {
-		t.Errorf("mono-write-scopes builds %q; the deciding job must build main's checker", got)
+	if got := writesFrom("mono-write-scopes"); got != "trusted" {
+		t.Errorf("mono-write-scopes writes its checker from %q; the deciding job must build main's checker", got)
 	}
 }
