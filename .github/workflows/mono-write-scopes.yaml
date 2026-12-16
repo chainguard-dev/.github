@@ -1,0 +1,49 @@
+# Copyright 2026 Chainguard, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+# An org trust policy here can grant write on chainguard-dev/mono without any
+# review from mono, which checks only its own .github/chainguard/. This holds
+# every such grant to .github/chainguard/mono-write-scopes.yaml (IE-2763).
+name: Mono write scopes
+on:
+  pull_request:
+    branches: ['main']
+    paths:
+      - '.github/chainguard/**'
+      - '.github/scripts/mono_write_scopes*.py'
+      - '.github/workflows/mono-write-scopes.yaml'
+
+  push:
+    branches: ['main']
+    paths:
+      - '.github/chainguard/**'
+      - '.github/scripts/mono_write_scopes*.py'
+      - '.github/workflows/mono-write-scopes.yaml'
+
+permissions: {}
+
+jobs:
+  mono-write-scopes:
+    permissions:
+      contents: read # Clone the repository
+    name: Mono write scopes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # yq and python3 come with GitHub's Ubuntu runner image.
+      - name: Test the check
+        run: python3 -m unittest discover -s .github/scripts -p 'mono_write_scopes_test.py'
+
+      - name: Check the policies that can write to mono
+        run: python3 .github/scripts/mono_write_scopes.py .github/chainguard .github/chainguard/mono-write-scopes.yaml

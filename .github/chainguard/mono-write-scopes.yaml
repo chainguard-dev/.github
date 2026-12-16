@@ -1,0 +1,122 @@
+# Copyright 2026 Chainguard, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+# The org trust policies in this directory that can grant a write or admin
+# permission on chainguard-dev/mono, keyed by file name without .sts.yaml:
+# what each grants on mono and why it needs to write. A policy reaches mono
+# when its repositories name mono, its repository_ids hold mono's ID, it sets
+# caller_repository, or it names no repositories at all, which Octo STS reads
+# as every repository. .github/scripts/mono_write_scopes.py fails a policy
+# that reaches mono with a write grant and is not listed here, and an entry
+# whose grants differ from its policy's.
+#
+# An entry with no reason on record has `grandfathered` in place of `reason`,
+# naming who holds the grant, and `until`, its last day (YYYY-MM-DD, UTC).
+# A passed date removes no grant. From the day after, the check fails the
+# next pull request that changes a policy, until the entry gains a reason or
+# a later date, or the policy loses the write (IE-2763).
+
+write:
+  alert-slack-bot-issues:
+    grants: ["issues: write"]
+    grandfathered: "Google subject 115816735061299852605, on mono"
+    until: "2027-03-31"
+  approver-bot:
+    grants: ["contents: write", "pull_requests: write"]
+    grandfathered: "approver-bot@prod-enforce-fabc.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  autofix:
+    grants: ["checks: write", "contents: write", "pull_requests: write", "workflows: write"]
+    grandfathered: "autofix@prod-enforce-fabc.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  confidence:
+    grants: ["checks: write", "pull_requests: write"]
+    grandfathered: "confidence@prod-enforce-fabc.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  dev-joedborg-confidence:
+    grants: ["issues: write"]
+    grandfathered: "confidence@borg-chainguard-dev.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  dev-mgreau-autofix:
+    grants: ["checks: write", "contents: write", "workflows: write"]
+    grandfathered: "autofix@mgreau85-chainguard.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  dev-mgreau-version-reconciler:
+    grants: ["pull_requests: write"]
+    grandfathered: "version-reconciler@mgreau85-chainguard.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  dev-mrisharma-skill-refresh:
+    grants: ["contents: write", "pull_requests: write"]
+    grandfathered: "mrisharma-skill-refresh@mrisharma-dev.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  dev-tcnghia-approver-bot:
+    grants: ["pull_requests: write"]
+    grandfathered: "approver@nghia-chainguard-ng.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  dev-tcnghia-pr-viz:
+    grants: ["pull_requests: write"]
+    grandfathered: "pr-viz@nghia-chainguard-ng.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  dev-tcnghia-reviewbot:
+    grants: ["checks: write", "pull_requests: write"]
+    grandfathered: "reviewbot@nghia-chainguard-ng.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  dev-vishal-chdhry-autofix:
+    grants: ["checks: write", "contents: write", "workflows: write"]
+    grandfathered: "autofix@vishal-chdhry-dev.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  dev-vishal-chdhry-version-reconciler:
+    grants: ["pull_requests: write"]
+    grandfathered: "version-reconciler@vishal-chdhry-dev.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  label-syncer:
+    grants: ["issues: write", "pull_requests: write"]
+    grandfathered: "cron-github-label-syncer@internal-tools-1ho6.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  mcp-slack-bot:
+    grants: ["issues: write"]
+    grandfathered: "mcp-slack-bot-worker@internal-tools-1ho6.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  octo-sts-cleanup:
+    grants: ["contents: write", "issues: write", "pull_requests: write"]
+    reason: >-
+      octo-sts.dev's monthly policy cleanup (octo-sts/app#1075), pinned by
+      email: pushes a branch removing unused trust policies, opens its pull
+      request and files issues for policies that only fail. It never merges.
+  package-update-validator:
+    grants: ["checks: write", "pull_requests: write", "workflows: write"]
+    grandfathered: "pkg-upd-validator@prod-enforce-fabc.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  pr-review-audit:
+    grants: ["issues: write", "pull_requests: write"]
+    grandfathered: "devops-github-audit-prs@internal-tools-1ho6.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  release-notes:
+    grants: ["issues: write", "pull_requests: write", "statuses: write"]
+    grandfathered: "devops-gh-rel-notes@internal-tools-1ho6.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  reviewbot:
+    grants: ["checks: write", "pull_requests: write"]
+    grandfathered: "reviewbot@prod-enforce-fabc.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  staging-approver-bot:
+    grants: ["contents: write", "pull_requests: write"]
+    grandfathered: "approver-bot@staging-enforce-cd1e.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  staging-autofix:
+    grants: ["checks: write", "contents: write", "pull_requests: write", "workflows: write"]
+    grandfathered: "autofix@staging-enforce-cd1e.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  staging-reviewbot:
+    grants: ["checks: write", "pull_requests: write"]
+    grandfathered: "reviewbot@staging-enforce-cd1e.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  sync-github:
+    grants: ["administration: write", "contents: write", "members: write", "organization_administration: write", "organization_custom_org_roles: write", "organization_custom_roles: write", "pages: write"]
+    reason: >-
+      chainguard-dev/infra's GitHub Terraform on main (github-iac), which
+      manages every repository's settings, rulesets and team access.
+  tidy-upper:
+    grants: ["issues: write"]
+    grandfathered: "bot-tidy-upper@prod-enforce-fabc.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
