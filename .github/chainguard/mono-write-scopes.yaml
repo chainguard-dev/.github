@@ -65,13 +65,6 @@ write:
     grants: ["issues: write"]
     grandfathered: "confidence@borg-chainguard-dev.iam.gserviceaccount.com, on every repository"
     until: "2027-03-31"
-  dev-mgreau-autofix:
-    caller:
-      issuer: "https://accounts.google.com"
-      subject: "116574476489889966997"
-    grants: ["checks: write", "contents: write", "workflows: write"]
-    grandfathered: "autofix@mgreau85-chainguard.iam.gserviceaccount.com, on mono"
-    until: "2027-03-31"
   dev-mgreau-version-reconciler:
     caller:
       issuer: "https://accounts.google.com"
@@ -106,13 +99,6 @@ write:
       subject: "115641465214975960824"
     grants: ["checks: write", "pull_requests: write"]
     grandfathered: "reviewbot@nghia-chainguard-ng.iam.gserviceaccount.com, on every repository"
-    until: "2027-03-31"
-  dev-vishal-chdhry-autofix:
-    caller:
-      issuer: "https://accounts.google.com"
-      subject: "106158644009163869804"
-    grants: ["checks: write", "contents: write", "workflows: write"]
-    grandfathered: "autofix@vishal-chdhry-dev.iam.gserviceaccount.com, on mono"
     until: "2027-03-31"
   dev-vishal-chdhry-version-reconciler:
     caller:
