@@ -1,0 +1,10 @@
+# Who may write to chainguard-dev/mono through an Octo STS org policy in this
+# repository (IE-2763). The Mono write scopes check refuses a policy that can
+# write to mono unless mono-write-scopes.yaml lists it, so a review of that
+# file, the checker and its workflow is the control over that access.
+/.github/chainguard/mono-write-scopes.yaml @chainguard-dev/security-team-write @chainguard-dev/all-repositories-admins
+/.github/scripts/mono-write-scopes/ @chainguard-dev/security-team-write @chainguard-dev/all-repositories-admins
+/.github/workflows/mono-write-scopes.yaml @chainguard-dev/security-team-write @chainguard-dev/all-repositories-admins
+
+# Without this line, a change could drop the entries above unreviewed.
+/.github/CODEOWNERS @chainguard-dev/security-team-write @chainguard-dev/all-repositories-admins
