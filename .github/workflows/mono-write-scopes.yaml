@@ -5,14 +5,16 @@
 # review from mono, which checks only its own .github/chainguard/. This holds
 # every such grant to .github/chainguard/mono-write-scopes.yaml (IE-2763).
 #
-# pull_request_target runs this file and the checker from main, so a pull
-# request can't swap either for a no-op: it supplies only the policies and the
-# allowlist, which the checker reads as data and never executes. The job has
-# no secrets, no token beyond contents: read, and no path filter, so it
-# reports on every pull request and can be a required check.
+# chainguard-dev/infra's "Mono write scopes" org ruleset requires this file
+# as a workflow pinned to main, so the run that gates a merge is main's copy
+# even when a pull request edits this file. It checks the checker out from
+# main too, so a pull request supplies only the policies and the allowlist
+# (its merge commit's .github/chainguard), which the checker reads as data
+# and never executes. The job has no secrets and only contents: read. It has
+# no path filter, so it reports on every pull request.
 name: Mono write scopes
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] -- the checkout of the pull request is read as data by main's checker; nothing from it runs.
+  pull_request:
     branches: ['main']
   push:
     branches: ['main']
@@ -41,18 +43,19 @@ jobs:
             storage.googleapis.com:443
             sum.golang.org:443
 
-      # On pull_request_target this is main, not the pull request.
       - name: Check out the checker from main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/heads/main
           path: trusted
           persist-credentials: false
 
+      # The merge commit: the policies and approvals main would hold after
+      # this pull request merges.
       - name: Check out the pull request's policies
-        if: ${{ github.event_name == 'pull_request_target' }}
+        if: ${{ github.event_name == 'pull_request' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           path: candidate
           persist-credentials: false
           sparse-checkout: .github/chainguard
@@ -68,5 +71,5 @@ jobs:
 
       - name: Check the policies that can write to mono
         env:
-          DATA: ${{ github.event_name == 'pull_request_target' && 'candidate' || 'trusted' }}
+          DATA: ${{ github.event_name == 'pull_request' && 'candidate' || 'trusted' }}
         run: go -C "${CHECKER}" run . "${GITHUB_WORKSPACE}/${DATA}/.github/chainguard" "${GITHUB_WORKSPACE}/${DATA}/.github/chainguard/mono-write-scopes.yaml"
