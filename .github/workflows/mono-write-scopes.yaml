@@ -8,9 +8,9 @@
 # chainguard-dev/infra's "Mono write scopes" org ruleset requires this file
 # as a workflow pinned to main, so the run that gates a merge is main's copy
 # even when a pull request edits this file. It checks the checker out from
-# main too, so a pull request supplies only the policies and the allowlist
-# (its merge commit's .github/chainguard), which the checker reads as data
-# and never executes. The job has no secrets and only contents: read. It has
+# main too, so a pull request supplies only data: the checker reads its merge
+# commit's .github/chainguard as Git objects and never executes anything from
+# that checkout. The job has no secrets and only contents: read. It has
 # no path filter, so it reports on every pull request.
 name: Mono write scopes
 on:
@@ -54,16 +54,17 @@ jobs:
           path: trusted
           persist-credentials: false
 
-      # The merge commit: the policies and approvals main would hold after
-      # this pull request merges.
-      - name: Check out the pull request's policies
+      # The merge commit, holding the policies and approvals main would have
+      # after this pull request merges, and its first parent, main before
+      # it. The checker reads both from Git's objects, never the checkout,
+      # which .gitattributes can make differ from the blobs Octo STS reads.
+      - name: Fetch the pull request's merge commit
         if: ${{ github.event_name == 'pull_request' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: candidate
           persist-credentials: false
-          sparse-checkout: .github/chainguard
-          sparse-checkout-cone-mode: true
+          fetch-depth: 2
 
       - uses: chainguard-actions/actions-setup-go@a23f604fa6ac04bc887d814b1cf828c9fbaf51a7 # v7.0.0
         with:
@@ -73,7 +74,13 @@ jobs:
       - name: Test the checker
         run: go -C "${CHECKER}" test ./...
 
+      # Today's date, not a fixed one: a pull request is held to the
+      # approvals in force when it merges. On a pull request, a grant main
+      # lacks needs an allowlist entry this pull request adds or changes.
       - name: Check the policies that can write to mono
-        env:
-          DATA: ${{ github.event_name == 'pull_request' && 'candidate' || 'trusted' }}
-        run: go -C "${CHECKER}" run . "${GITHUB_WORKSPACE}/${DATA}/.github/chainguard" "${GITHUB_WORKSPACE}/${DATA}/.github/chainguard/mono-write-scopes.yaml"
+        if: ${{ github.event_name == 'pull_request' }}
+        run: go -C "${CHECKER}" run . -base HEAD^1 "${GITHUB_WORKSPACE}/candidate" HEAD
+
+      - name: Check main's policies
+        if: ${{ github.event_name == 'push' }}
+        run: go -C "${CHECKER}" run . "${GITHUB_WORKSPACE}/trusted" HEAD

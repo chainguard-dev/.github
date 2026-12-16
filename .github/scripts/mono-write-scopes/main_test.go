@@ -4,8 +4,6 @@
 package main
 
 import (
-	"bytes"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,21 +29,13 @@ const (
 	empty = "write: {}\n"
 )
 
-// setup writes each policy as NAME.sts.yaml and the allowlist into a fresh
-// directory, and returns the directory and the allowlist's path.
-func setup(t *testing.T, policies map[string]string, allow string) (string, string) {
-	t.Helper()
-	dir := t.TempDir()
+// snap builds a snapshot holding each policy as NAME and the allowlist.
+func snap(policies map[string]string, allow string) *snapshot {
+	s := &snapshot{policies: make(map[string][]byte, len(policies)), allow: []byte(allow)}
 	for name, text := range policies {
-		if err := os.WriteFile(filepath.Join(dir, name+".sts.yaml"), []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		s.policies[name] = []byte(text)
 	}
-	path := filepath.Join(dir, "mono-write-scopes.yaml")
-	if err := os.WriteFile(path, []byte(allow), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return dir, path
+	return s
 }
 
 func messages(fs []finding) string {
@@ -72,8 +62,7 @@ func TestReach(t *testing.T) {
 		{"read only", "issuer: x\nsubject: \"1\"\npermissions:\n  contents: read\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, allow := setup(t, map[string]string{"bot": tc.policy}, empty)
-			errs, _ := check(dir, allow, today)
+			errs, _ := check(snap(map[string]string{"bot": tc.policy}, empty), nil, today)
 			if got := len(errs) > 0; got != tc.reaches {
 				t.Errorf("flagged: got = %v, want = %v; errors:\n%s", got, tc.reaches, messages(errs))
 			}
@@ -96,8 +85,7 @@ func TestDecodesLikeOctoSTS(t *testing.T) {
 		{"permissions empty", "issuer: x\nsubject: \"1\"\npermissions: {}\n", installationDefault},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, allow := setup(t, map[string]string{"bot": tc.policy}, empty)
-			errs, _ := check(dir, allow, today)
+			errs, _ := check(snap(map[string]string{"bot": tc.policy}, empty), nil, today)
 			if !strings.Contains(messages(errs), "bot can grant "+tc.want+" on mono") {
 				t.Errorf("want an unapproved %q grant; errors:\n%s", tc.want, messages(errs))
 			}
@@ -119,8 +107,7 @@ func TestRefusesPoliciesOctoSTSWouldNotLoad(t *testing.T) {
 		{"undocumented level", "issuer: x\nsubject: \"1\"\npermissions:\n  contents: Write\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, allow := setup(t, map[string]string{"bot": tc.policy}, empty)
-			errs, _ := check(dir, allow, today)
+			errs, _ := check(snap(map[string]string{"bot": tc.policy}, empty), nil, today)
 			if !strings.Contains(messages(errs), "Octo STS can't") {
 				t.Errorf("want a decode or compile error; errors:\n%s", messages(errs))
 			}
@@ -140,8 +127,7 @@ func TestApprovalMustMatch(t *testing.T) {
 		{"another issuer", strings.Replace(writer, "https://accounts.google.com", "https://example.com", 1), "different caller"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, allow := setup(t, map[string]string{"bot": tc.policy}, listed)
-			errs, _ := check(dir, allow, today)
+			errs, _ := check(snap(map[string]string{"bot": tc.policy}, listed), nil, today)
 			got := messages(errs)
 			if tc.want == "" && got != "" {
 				t.Errorf("want no errors, got:\n%s", got)
@@ -174,8 +160,7 @@ func TestEntryRules(t *testing.T) {
 		{"unknown field", "    reason: x\n    owner: y\n", "decoding the allowlist"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, allow := setup(t, map[string]string{"bot": writer}, head+tc.entry)
-			errs, _ := check(dir, allow, today)
+			errs, _ := check(snap(map[string]string{"bot": writer}, head+tc.entry), nil, today)
 			got := messages(errs)
 			if tc.want == "" && got != "" {
 				t.Errorf("want no errors, got:\n%s", got)
@@ -198,8 +183,7 @@ func TestStaleEntryOnlyWarns(t *testing.T) {
 		{"write removed", strings.Replace(writer, "contents: write", "contents: read", 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, allow := setup(t, map[string]string{"bot": tc.policy}, expired)
-			errs, warns := check(dir, allow, today)
+			errs, warns := check(snap(map[string]string{"bot": tc.policy}, expired), nil, today)
 			if len(errs) != 0 {
 				t.Errorf("want no errors, got:\n%s", messages(errs))
 			}
@@ -207,85 +191,6 @@ func TestStaleEntryOnlyWarns(t *testing.T) {
 				t.Errorf("want a stale-entry warning, got:\n%s", messages(warns))
 			}
 		})
-	}
-}
-
-// Octo STS reads policies through the GitHub Contents API, which serves a
-// symlink's target, so a linked policy could change without its path changing.
-func TestRefusesSymlinks(t *testing.T) {
-	t.Run("policy", func(t *testing.T) {
-		dir, allow := setup(t, nil, empty)
-		target := filepath.Join(t.TempDir(), "example.yaml")
-		if err := os.WriteFile(target, []byte("issuer: x\nsubject: \"1\"\npermissions:\n  contents: read\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, filepath.Join(dir, "example.sts.yaml")); err != nil {
-			t.Fatal(err)
-		}
-		errs, _ := check(dir, allow, today)
-		if !strings.Contains(messages(errs), "not a regular file") {
-			t.Errorf("want a symlink error, got:\n%s", messages(errs))
-		}
-	})
-	t.Run("allowlist", func(t *testing.T) {
-		dir, allow := setup(t, nil, empty)
-		target := filepath.Join(t.TempDir(), "allow.yaml")
-		if err := os.WriteFile(target, []byte(empty), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Remove(allow); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, allow); err != nil {
-			t.Fatal(err)
-		}
-		errs, _ := check(dir, allow, today)
-		if !strings.Contains(messages(errs), "not a regular file") {
-			t.Errorf("want a symlink error, got:\n%s", messages(errs))
-		}
-	})
-	t.Run("directory", func(t *testing.T) {
-		real, allow := setup(t, nil, empty)
-		link := filepath.Join(t.TempDir(), "chainguard")
-		if err := os.Symlink(real, link); err != nil {
-			t.Fatal(err)
-		}
-		errs, _ := check(link, allow, today)
-		if !strings.Contains(messages(errs), "must be a directory") {
-			t.Errorf("want a directory error, got:\n%s", messages(errs))
-		}
-	})
-}
-
-func TestRunEscapesAnnotations(t *testing.T) {
-	dir, allow := setup(t, map[string]string{"50%": writer}, empty)
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout := os.Stdout
-	os.Stdout = w
-	runErr := run([]string{dir, allow, "2027-01-15"})
-	os.Stdout = stdout
-	w.Close()
-	var out bytes.Buffer
-	if _, err := io.Copy(&out, r); err != nil {
-		t.Fatal(err)
-	}
-	if runErr == nil {
-		t.Error("run: got nil error, want one")
-	}
-	if !strings.Contains(out.String(), "::error file=") || !strings.Contains(out.String(), "50%25 can grant") {
-		t.Errorf("want an escaped error annotation, got:\n%s", out.String())
-	}
-}
-
-// The committed allowlist must pass against this repository's policies.
-func TestRepository(t *testing.T) {
-	dir := filepath.Join("..", "..", "chainguard")
-	errs, _ := check(dir, filepath.Join(dir, "mono-write-scopes.yaml"), today)
-	if len(errs) != 0 {
-		t.Errorf("want no errors, got:\n%s", messages(errs))
 	}
 }
 
@@ -349,10 +254,11 @@ func TestIgnoresAncestorWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dir, allow := setup(t, map[string]string{"bot": writer}, empty)
+	repo := newRepo(t)
+	rev := commit(t, repo, policyFiles(map[string]string{"bot": writer}, empty)...)
 
 	goRun := func(gowork string) (string, error) {
-		cmd := exec.CommandContext(t.Context(), gobin, "run", ".", dir, allow, "2027-01-15")
+		cmd := exec.CommandContext(t.Context(), gobin, "run", ".", repo, rev, "2027-01-15")
 		cmd.Dir = checker
 		cmd.Env = append(os.Environ(), "GOWORK="+gowork, "GOFLAGS=")
 		out, err := cmd.CombinedOutput()

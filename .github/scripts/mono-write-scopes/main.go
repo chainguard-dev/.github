@@ -10,19 +10,30 @@
 // sigs.k8s.io/yaml.UnmarshalStrict into octosts.OrgTrustPolicy and Compile,
 // so key case, aliases and merge keys mean here what they mean to the service.
 //
-// Usage: mono-write-scopes POLICY_DIR ALLOWLIST [TODAY]
+// It reads the policies and the allowlist from a commit's Git objects, the
+// bytes Octo STS reads, never from a checkout. Given -base, a grant that the
+// base commit doesn't hold needs an allowlist entry the pull request adds or
+// changes, so an entry left behind when a grant was removed can't approve
+// its return.
+//
+// Usage: mono-write-scopes [-base REV] REPO REV [TODAY]
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
-	"io/fs"
+	"maps"
 	"os"
-	"path/filepath"
+	"os/exec"
+	"os/signal"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/octo-sts/app/pkg/octosts"
@@ -39,6 +50,10 @@ const (
 	// installation, so an empty set counts as a grant of its own.
 	installationDefault = "installation default"
 	dateLayout          = "2006-01-02"
+
+	// Octo STS reads policyDir/NAME.sts.yaml on the default branch.
+	policyDir = ".github/chainguard"
+	allowPath = policyDir + "/mono-write-scopes.yaml"
 )
 
 // caller holds the fields of a policy that decide who gets its token. An
@@ -127,73 +142,174 @@ func grants(p *octosts.OrgTrustPolicy) ([]string, error) {
 	return out, nil
 }
 
-// readRegular reads a file only if it is a regular file, not a symlink: the
-// GitHub Contents API, which Octo STS reads policies through, follows a
-// symlink to its target, so a linked policy could change through an edit to
-// a file this check never looks at.
-func readRegular(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file (%s)", path, info.Mode().Type())
-	}
-	return os.ReadFile(path)
+// snapshot is the policy directory of one commit, read from Git's objects.
+// It never comes from a checkout: .gitattributes can make checked-out bytes
+// differ from the committed blob (working-tree-encoding, for one), and Octo
+// STS reads the blob.
+type snapshot struct {
+	// policies holds each NAME.sts.yaml blob, keyed by NAME.
+	policies map[string][]byte
+	// allow is the allowlist's blob, or nil if the commit has no regular one.
+	allow []byte
 }
 
-func check(dir, allowPath string, today time.Time) (errs, warns []finding) {
+type treeEntry struct {
+	mode, kind, oid, name string
+}
+
+// git runs git in repo. Lazy fetches are off, so an object missing from a
+// partial clone is an error rather than a network read.
+func git(ctx context.Context, repo string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+// lsTree parses `git ls-tree -z` output.
+func lsTree(raw []byte) ([]treeEntry, error) {
+	var out []treeEntry
+	for rec := range strings.SplitSeq(strings.TrimSuffix(string(raw), "\x00"), "\x00") {
+		if rec == "" {
+			continue
+		}
+		meta, name, ok := strings.Cut(rec, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 3 {
+			return nil, fmt.Errorf("unexpected ls-tree record %q", rec)
+		}
+		out = append(out, treeEntry{mode: fields[0], kind: fields[1], oid: fields[2], name: name})
+	}
+	return out, nil
+}
+
+// load reads rev's policy directory from repo's objects. A Git failure is an
+// error. A policy directory, policy or allowlist that isn't a plain
+// directory or regular file is a finding: the GitHub Contents API, which
+// Octo STS reads policies through, serves a symlink's target, so a linked
+// policy could change through an edit to a file this check never reads.
+func load(ctx context.Context, repo, rev string) (*snapshot, []finding, error) {
+	var errs []finding
+	raw, err := git(ctx, repo, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	if err != nil {
+		return nil, nil, err
+	}
+	commit := strings.TrimSpace(string(raw))
+	raw, err = git(ctx, repo, "ls-tree", "-z", commit, "--", policyDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	dir, err := lsTree(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	s := &snapshot{policies: map[string][]byte{}}
+	if len(dir) != 1 || dir[0].mode != "040000" {
+		errs = append(errs, finding{policyDir, fmt.Sprintf("%s must be a directory in %s, not missing, a symlink or a submodule: %v", policyDir, rev, dir)})
+		return s, errs, nil
+	}
+	raw, err = git(ctx, repo, "ls-tree", "-z", dir[0].oid)
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err := lsTree(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, e := range entries {
+		path := policyDir + "/" + e.name
+		name, isPolicy := strings.CutSuffix(e.name, ".sts.yaml")
+		if !isPolicy && path != allowPath {
+			continue
+		}
+		if e.mode != "100644" && e.mode != "100755" {
+			errs = append(errs, finding{path, fmt.Sprintf("%s is not a regular file (mode %s)", path, e.mode)})
+			continue
+		}
+		blob, err := git(ctx, repo, "cat-file", "blob", commit+":"+path)
+		if err != nil {
+			return nil, nil, err
+		}
+		if isPolicy {
+			s.policies[name] = blob
+		} else {
+			s.allow = blob
+		}
+	}
+	return s, errs, nil
+}
+
+// decodePolicy decodes a policy as Octo STS does and lists its grants.
+func decodePolicy(name string, raw []byte) (*octosts.OrgTrustPolicy, []string, error) {
+	var p octosts.OrgTrustPolicy
+	if err := yaml.UnmarshalStrict(raw, &p); err != nil {
+		return nil, nil, fmt.Errorf("Octo STS can't decode %s: %w", name, err)
+	}
+	if err := p.Compile(); err != nil {
+		return nil, nil, fmt.Errorf("Octo STS can't compile %s: %w", name, err)
+	}
+	written, err := grants(&p)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading %s's permissions: %w", name, err)
+	}
+	return &p, written, nil
+}
+
+// writesMono lists the policies that can get a write token on mono. A policy
+// that doesn't decode isn't listed.
+func writesMono(s *snapshot) map[string]bool {
+	out := map[string]bool{}
+	for name, raw := range s.policies {
+		if p, written, err := decodePolicy(name, raw); err == nil && len(written) > 0 && reachesMono(p) {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+// check checks cand, the policies main would hold after the pull request
+// merges. base, main's policies before it, may be nil, as on a push to main.
+// base only decides which grants are new: its own problems, an expired entry
+// for one, never fail cand, so a pull request can always revoke.
+func check(cand, base *snapshot, today time.Time) (errs, warns []finding) {
 	fail := func(file, format string, args ...any) {
 		errs = append(errs, finding{file, fmt.Sprintf(format, args...)})
 	}
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
-		fail(dir, "the policy directory must be a directory, not a symlink: %v", errOrMode(err, info))
+	var list allowlist
+	if cand.allow == nil {
+		fail(allowPath, "reading the allowlist: %s is missing or not a regular file", allowPath)
+		return errs, warns
+	} else if err := yaml.UnmarshalStrict(cand.allow, &list); err != nil {
+		fail(allowPath, "decoding the allowlist: %v", err)
+		return errs, warns
+	} else if err := textFields(cand.allow); err != nil {
+		fail(allowPath, "decoding the allowlist: %v", err)
 		return errs, warns
 	}
-	var list allowlist
-	if raw, err := readRegular(allowPath); err != nil {
-		fail(allowPath, "reading the allowlist: %v", err)
-		return errs, warns
-	} else if err := yaml.UnmarshalStrict(raw, &list); err != nil {
-		fail(allowPath, "decoding the allowlist: %v", err)
-		return errs, warns
-	} else if err := textFields(raw); err != nil {
-		fail(allowPath, "decoding the allowlist: %v", err)
-		return errs, warns
+	var baseWrites map[string]bool
+	var baseList allowlist
+	if base != nil {
+		baseWrites = writesMono(base)
+		// An allowlist main can't decode approves nothing here.
+		if base.allow != nil {
+			_ = yaml.UnmarshalStrict(base.allow, &baseList)
+		}
 	}
 
-	dirents, err := os.ReadDir(dir)
-	if err != nil {
-		fail(dir, "listing policies: %v", err)
-		return errs, warns
-	}
 	active := map[string]bool{}
-	for _, d := range dirents {
-		name, ok := strings.CutSuffix(d.Name(), ".sts.yaml")
-		if !ok {
-			continue
-		}
-		path := filepath.Join(dir, d.Name())
-		raw, err := readRegular(path)
+	for _, name := range slices.Sorted(maps.Keys(cand.policies)) {
+		path := policyDir + "/" + name + ".sts.yaml"
+		p, written, err := decodePolicy(name, cand.policies[name])
 		if err != nil {
 			fail(path, "%v", err)
 			continue
 		}
-		var p octosts.OrgTrustPolicy
-		if err := yaml.UnmarshalStrict(raw, &p); err != nil {
-			fail(path, "Octo STS can't decode %s: %v", name, err)
-			continue
-		}
-		if err := p.Compile(); err != nil {
-			fail(path, "Octo STS can't compile %s: %v", name, err)
-			continue
-		}
-		written, err := grants(&p)
-		if err != nil {
-			fail(path, "reading %s's permissions: %v", name, err)
-			continue
-		}
-		if len(written) == 0 || !reachesMono(&p) {
+		if len(written) == 0 || !reachesMono(p) {
 			continue
 		}
 		active[name] = true
@@ -205,9 +321,16 @@ func check(dir, allowPath string, today time.Time) (errs, warns []finding) {
 		if !slices.Equal(e.Grants, written) {
 			fail(allowPath, "%s approves %v but its policy grants %v on mono", name, e.Grants, written)
 		}
-		if got := callerOf(&p); !reflect.DeepEqual(e.Caller, got) {
+		if got := callerOf(p); !reflect.DeepEqual(e.Caller, got) {
 			want, _ := json.Marshal(got)
 			fail(allowPath, "%s approves a different caller than its policy names; the policy's caller is %s", name, want)
+		}
+		// A grant that comes back would otherwise pass on the entry left
+		// from before it was taken away, which this pull request's
+		// reviewers of the allowlist never see. Changing the entry puts it
+		// in the diff, where the allowlist's code owners must approve it.
+		if prev, kept := baseList.Write[name]; base != nil && !baseWrites[name] && kept && reflect.DeepEqual(prev, e) {
+			fail(allowPath, "%s can write on mono again under the entry left from before; approve it afresh by updating its entry in this pull request", name)
 		}
 		if until := strings.TrimSpace(e.Until); until != "" {
 			last, err := time.Parse(dateLayout, until)
@@ -261,21 +384,20 @@ func textFields(raw []byte) error {
 	return nil
 }
 
-func errOrMode(err error, info fs.FileInfo) any {
-	if err != nil {
-		return err
-	}
-	return info.Mode().Type()
-}
-
 // escape escapes a workflow command's data, so a file name can't end it early.
 func escape(s string) string {
 	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(s)
 }
 
-func run(args []string) error {
+func run(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("mono-write-scopes", flag.ContinueOnError)
+	baseRev := flags.String("base", "", "the commit the pull request merges into; grants it lacks need a new or changed entry")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	args = flags.Args()
 	if len(args) != 2 && len(args) != 3 {
-		return errors.New("usage: mono-write-scopes POLICY_DIR ALLOWLIST [TODAY]")
+		return errors.New("usage: mono-write-scopes [-base REV] REPO REV [TODAY]")
 	}
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	if len(args) == 3 {
@@ -285,7 +407,19 @@ func run(args []string) error {
 		}
 		today = t
 	}
-	errs, warns := check(args[0], args[1], today)
+	cand, errs, err := load(ctx, args[0], args[1])
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", args[1], err)
+	}
+	var base *snapshot
+	if *baseRev != "" {
+		// The base's findings are main's problems, not this change's.
+		if base, _, err = load(ctx, args[0], *baseRev); err != nil {
+			return fmt.Errorf("reading the base %s: %w", *baseRev, err)
+		}
+	}
+	checked, warns := check(cand, base, today)
+	errs = append(errs, checked...)
 	for _, w := range warns {
 		fmt.Printf("::warning file=%s::%s\n", escape(w.file), escape(w.message))
 	}
@@ -299,7 +433,10 @@ func run(args []string) error {
 }
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:])
+	cancel()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
