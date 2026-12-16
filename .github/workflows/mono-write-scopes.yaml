@@ -53,14 +53,21 @@ jobs:
       # Git objects. A .gitattributes merged into main could otherwise change
       # the bytes a checkout writes (working-tree-encoding, for one), and the
       # checker would stop building, on the pull request removing the
-      # attribute too. The repository is public, so the fetch needs no token.
+      # attribute too. The fetch sends the job's read-only token so the
+      # workflow also runs in a private copy, such as a rollout fixture. The
+      # header goes through GIT_CONFIG_* for this one command, so nothing
+      # writes the token to trusted/.git/config for a later step to read.
       - name: Fetch main
         env:
           REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git init -q trusted
-          git -C trusted fetch -q --depth=1 --no-tags "${REPOSITORY_URL}" +refs/heads/main:refs/heads/main
+          auth=$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)
+          echo "::add-mask::${auth}"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+            git -C trusted fetch -q --depth=1 --no-tags "${REPOSITORY_URL}" +refs/heads/main:refs/heads/main
 
       # The checker's tests read this workflow, so it's written too, each
       # file at its path in the repository. The candidate-checker job runs

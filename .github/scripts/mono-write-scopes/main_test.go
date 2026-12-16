@@ -410,3 +410,64 @@ func TestWorkflowTestsCandidateCheckerInIsolation(t *testing.T) {
 		t.Errorf("mono-write-scopes writes its checker from %q; the deciding job must build main's checker", got)
 	}
 }
+
+// The deciding job fetches main with the job's read-only token, so the
+// workflow also runs in a private copy. Only the fetch step may hold the
+// token, and it must pass the header to that one git command rather than
+// writing it to the repository's config, where a later step could read it.
+func TestWorkflowFetchesMainWithTheTokenInOneStep(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "workflows", "mono-write-scopes.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Env   map[string]string `json:"env"`
+			Steps []struct {
+				Name string            `json:"name"`
+				Env  map[string]string `json:"env"`
+				Run  string            `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	job, ok := wf.Jobs["mono-write-scopes"]
+	if !ok {
+		t.Fatal("no mono-write-scopes job")
+	}
+	for k, v := range job.Env {
+		if strings.Contains(v, "github.token") || strings.Contains(v, "secrets.") {
+			t.Errorf("mono-write-scopes env %s: got = %q, want no token in the job's environment", k, v)
+		}
+	}
+	var fetched bool
+	for _, step := range job.Steps {
+		var holds bool
+		for _, v := range step.Env {
+			if strings.Contains(v, "github.token") || strings.Contains(v, "secrets.") {
+				holds = true
+			}
+		}
+		if step.Name != "Fetch main" {
+			if holds {
+				t.Errorf("step %q holds a token; only Fetch main may", step.Name)
+			}
+			continue
+		}
+		fetched = true
+		if step.Env["GITHUB_TOKEN"] != "${{ github.token }}" {
+			t.Errorf("Fetch main GITHUB_TOKEN: got = %q, want = %q", step.Env["GITHUB_TOKEN"], "${{ github.token }}")
+		}
+		if !strings.Contains(step.Run, "GIT_CONFIG_KEY_0=http.extraheader") {
+			t.Error("Fetch main must pass the auth header through GIT_CONFIG_* for the fetch alone")
+		}
+		if strings.Contains(step.Run, "git config") || strings.Contains(step.Run, "config --") {
+			t.Error("Fetch main must not write the auth header to a git config file")
+		}
+	}
+	if !fetched {
+		t.Fatal("no Fetch main step in mono-write-scopes")
+	}
+}
