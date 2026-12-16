@@ -9,6 +9,10 @@
 // Policies are decoded the way Octo STS decodes them, with
 // sigs.k8s.io/yaml.UnmarshalStrict into octosts.OrgTrustPolicy and Compile,
 // so key case, aliases and merge keys mean here what they mean to the service.
+// A mapping key that YAML reads as anything but a string fails first: the
+// conversion to JSON stringifies keys, so 7 and "7" would become one key whose
+// value depends on map order, and the check and the service could each see a
+// different one.
 //
 // It reads the policies and the allowlist from a commit's Git objects, the
 // bytes Octo STS reads, never from a checkout. Given -base, a grant that the
@@ -32,11 +36,13 @@ import (
 	"os/signal"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/octo-sts/app/pkg/octosts"
+	yamlv2 "go.yaml.in/yaml/v2"
 	"sigs.k8s.io/yaml"
 )
 
@@ -45,9 +51,11 @@ const (
 	// chainguard-dev/mono's repository ID, for policies that scope by
 	// repository_ids.
 	monoID int64 = 411469677
-	// Octo STS sends `permissions: {}` for a policy with no permissions, and
+	// Octo STS sends `permissions: {}` for a policy with no permissions.
 	// GitHub documents an omitted permission set as every permission of the
-	// installation, so an empty set counts as a grant of its own.
+	// installation, and an explicit empty one isn't documented, so as a
+	// precaution an empty set counts as that grant until its behavior is
+	// verified.
 	installationDefault = "installation default"
 	dateLayout          = "2006-01-02"
 
@@ -104,11 +112,12 @@ func callerOf(p *octosts.OrgTrustPolicy) caller {
 // reachesMono reports whether the policy can issue a token for mono. With
 // neither repositories nor repository_ids, Octo STS scopes the token to every
 // repository the app is installed on; caller_repository scopes it to the
-// calling repository, which can be mono.
+// calling repository's verified repository_id claim, which can be mono's
+// unless the policy pins that claim to another repository's ID.
 func reachesMono(p *octosts.OrgTrustPolicy) bool {
 	switch {
 	case p.CallerRepository:
-		return true
+		return !pinsOtherRepository(p.ClaimPattern["repository_id"])
 	case len(p.RepositoryIDs) > 0:
 		return slices.Contains(p.RepositoryIDs, monoID)
 	case len(p.Repositories) > 0:
@@ -116,6 +125,17 @@ func reachesMono(p *octosts.OrgTrustPolicy) bool {
 	default:
 		return true
 	}
+}
+
+// pinsOtherRepository reports whether a repository_id claim pattern matches
+// exactly one ID, not mono's. Octo STS anchors claim patterns, so a pattern
+// of digits alone matches only that string. Any other pattern might match
+// mono's ID and counts as reaching it.
+func pinsOtherRepository(pattern string) bool {
+	if pattern == "" || strings.Trim(pattern, "0123456789") != "" {
+		return false
+	}
+	return pattern != strconv.FormatInt(monoID, 10)
 }
 
 // grants lists every permission above read, as "name: level". A level GitHub
@@ -244,11 +264,50 @@ func load(ctx context.Context, repo, rev string) (*snapshot, []finding, error) {
 	return s, errs, nil
 }
 
+// stringKeys fails YAML holding a mapping key that isn't a string as
+// sigs.k8s.io/yaml's YAML 1.1 parser reads it: 7, true, on or null. It
+// converts every key to a JSON string, so such a key can collide with a
+// string key and either value can win, by map order. Merged and aliased
+// mappings are checked as the parser expands them.
+func stringKeys(raw []byte) error {
+	var v any
+	if err := yamlv2.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	return walkKeys("the document", v)
+}
+
+func walkKeys(at string, v any) error {
+	switch v := v.(type) {
+	case map[any]any:
+		keys := slices.SortedFunc(maps.Keys(v), func(a, b any) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+		for _, k := range keys {
+			s, ok := k.(string)
+			if !ok {
+				return fmt.Errorf("%s has the key %v, which YAML reads as %T: quote it so it's a string", at, k, k)
+			}
+			if err := walkKeys(strconv.Quote(s), v[k]); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if err := walkKeys(at, item); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // decodePolicy decodes a policy as Octo STS does and lists its grants.
 func decodePolicy(name string, raw []byte) (*octosts.OrgTrustPolicy, []string, error) {
 	var p octosts.OrgTrustPolicy
 	if err := yaml.UnmarshalStrict(raw, &p); err != nil {
 		return nil, nil, fmt.Errorf("Octo STS can't decode %s: %w", name, err)
+	}
+	if err := stringKeys(raw); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", name, err)
 	}
 	if err := p.Compile(); err != nil {
 		return nil, nil, fmt.Errorf("Octo STS can't compile %s: %w", name, err)
@@ -284,6 +343,9 @@ func check(cand, base *snapshot, today time.Time) (errs, warns []finding) {
 	if cand.allow == nil {
 		fail(allowPath, "reading the allowlist: %s is missing or not a regular file", allowPath)
 		return errs, warns
+	} else if err := stringKeys(cand.allow); err != nil {
+		fail(allowPath, "decoding the allowlist: %v", err)
+		return errs, warns
 	} else if err := yaml.UnmarshalStrict(cand.allow, &list); err != nil {
 		fail(allowPath, "decoding the allowlist: %v", err)
 		return errs, warns
@@ -296,7 +358,7 @@ func check(cand, base *snapshot, today time.Time) (errs, warns []finding) {
 	if base != nil {
 		baseWrites = writesMono(base)
 		// An allowlist main can't decode approves nothing here.
-		if base.allow != nil {
+		if base.allow != nil && stringKeys(base.allow) == nil {
 			_ = yaml.UnmarshalStrict(base.allow, &baseList)
 		}
 	}
@@ -416,9 +478,15 @@ func canonicalKeys(what string, m map[string]any, t reflect.Type) error {
 	return nil
 }
 
-// escape escapes a workflow command's data, so a file name can't end it early.
+// escape escapes a workflow command's message, so it can't end the command.
 func escape(s string) string {
 	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(s)
+}
+
+// escapeProperty escapes a workflow command's property value, such as a file
+// name, which a "," would end and a ":" could end along with the properties.
+func escapeProperty(s string) string {
+	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A", ",", "%2C", ":", "%3A").Replace(s)
 }
 
 func run(ctx context.Context, args []string) error {
@@ -453,10 +521,10 @@ func run(ctx context.Context, args []string) error {
 	checked, warns := check(cand, base, today)
 	errs = append(errs, checked...)
 	for _, w := range warns {
-		fmt.Printf("::warning file=%s::%s\n", escape(w.file), escape(w.message))
+		fmt.Printf("::warning file=%s::%s\n", escapeProperty(w.file), escape(w.message))
 	}
 	for _, e := range errs {
-		fmt.Printf("::error file=%s::%s\n", escape(e.file), escape(e.message))
+		fmt.Printf("::error file=%s::%s\n", escapeProperty(e.file), escape(e.message))
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("%d error(s)", len(errs))

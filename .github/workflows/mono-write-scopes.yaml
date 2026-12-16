@@ -7,10 +7,10 @@
 #
 # chainguard-dev/infra's "Mono write scopes" org ruleset requires this file
 # as a workflow pinned to main, so the run that gates a merge is main's copy
-# even when a pull request edits this file. It checks the checker out from
-# main too, so a pull request supplies only data: the checker reads its merge
-# commit's .github/chainguard as Git objects and never executes anything from
-# that checkout. The job has no secrets and only contents: read. It has
+# even when a pull request edits this file. The checker comes from main too,
+# so a pull request supplies only data: the checker reads its merge commit's
+# .github/chainguard as Git objects and never executes anything from that
+# checkout. The job has no secrets and only contents: read. It has
 # no path filter, so it reports on every pull request.
 name: Mono write scopes
 on:
@@ -28,7 +28,7 @@ jobs:
     name: Mono write scopes
     runs-on: ubuntu-latest
     env:
-      CHECKER: trusted/.github/scripts/mono-write-scopes
+      CHECKER: source/.github/scripts/mono-write-scopes
       # Ignore any go.work above the checker. One merged into
       # .github/scripts/ could otherwise replace a dependency of the checker
       # that main's runs build and execute.
@@ -47,12 +47,37 @@ jobs:
             storage.googleapis.com:443
             sum.golang.org:443
 
-      - name: Check out the checker from main
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: refs/heads/main
-          path: trusted
-          persist-credentials: false
+      # Main is fetched, not checked out, and the checker is written from its
+      # Git objects. A .gitattributes merged into main could otherwise change
+      # the bytes a checkout writes (working-tree-encoding, for one), and the
+      # checker would stop building, on the pull request removing the
+      # attribute too. The repository is public, so the fetch needs no token.
+      - name: Fetch main
+        env:
+          REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git init -q trusted
+          git -C trusted fetch -q --depth=1 --no-tags "${REPOSITORY_URL}" +refs/heads/main:refs/heads/main
+
+      # The checker's tests read this workflow, so it's written too, each
+      # file at its path in the repository.
+      - name: Write the checker from main's objects
+        run: |
+          set -euo pipefail
+          mkdir source
+          git -C trusted ls-tree -r -z refs/heads/main -- .github/scripts/mono-write-scopes/ .github/workflows/mono-write-scopes.yaml |
+            while IFS= read -r -d '' record; do
+              read -r mode _ oid <<<"${record%%$'\t'*}"
+              path=${record#*$'\t'}
+              if [[ "${mode}" != 100644 && "${mode}" != 100755 ]]; then
+                echo "::error::${path} is not a regular file (mode ${mode})"
+                exit 1
+              fi
+              mkdir -p "source/$(dirname "${path}")"
+              git -C trusted cat-file blob "${oid}" >"source/${path}"
+            done
+          test -f "${CHECKER}/go.mod"
 
       # The merge commit, holding the policies and approvals main would have
       # after this pull request merges, and its first parent, main before
@@ -75,12 +100,15 @@ jobs:
         run: go -C "${CHECKER}" test ./...
 
       # Today's date, not a fixed one: a pull request is held to the
-      # approvals in force when it merges. On a pull request, a grant main
-      # lacks needs an allowlist entry this pull request adds or changes.
+      # approvals in force when this runs. A result from an approval's last
+      # day still counts the next day if the commits haven't changed; the
+      # push run on main reports the expiry after merge. On a pull request,
+      # a grant main lacks needs an allowlist entry this pull request adds or
+      # changes.
       - name: Check the policies that can write to mono
         if: ${{ github.event_name == 'pull_request' }}
         run: go -C "${CHECKER}" run . -base HEAD^1 "${GITHUB_WORKSPACE}/candidate" HEAD
 
       - name: Check main's policies
         if: ${{ github.event_name == 'push' }}
-        run: go -C "${CHECKER}" run . "${GITHUB_WORKSPACE}/trusted" HEAD
+        run: go -C "${CHECKER}" run . "${GITHUB_WORKSPACE}/trusted" refs/heads/main

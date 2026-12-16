@@ -57,6 +57,9 @@ func TestReach(t *testing.T) {
 		{"an empty repositories list", writer + "repositories: []\n", true},
 		{"mono's repository ID", writer + "repository_ids: [1, 411469677]\n", true},
 		{"the caller's repository", writer + "caller_repository: true\nclaim_pattern:\n  repository_owner_id: \"5\"\n", true},
+		{"the caller's repository pinned to mono", writer + "caller_repository: true\nclaim_pattern:\n  repository_owner_id: \"5\"\n  repository_id: \"411469677\"\n", true},
+		{"the caller's repository pinned by a pattern", writer + "caller_repository: true\nclaim_pattern:\n  repository_owner_id: \"5\"\n  repository_id: \"1|411469677\"\n", true},
+		{"the caller's repository pinned to another ID", writer + "caller_repository: true\nclaim_pattern:\n  repository_owner_id: \"5\"\n  repository_id: \"1\"\n", false},
 		{"other repositories", writer + "repositories: [stereo]\n", false},
 		{"other repository IDs", writer + "repository_ids: [1, 2]\n", false},
 		{"read only", "issuer: x\nsubject: \"1\"\npermissions:\n  contents: read\n", false},
@@ -295,6 +298,35 @@ func TestRefusesNonCanonicalKeys(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			errs, _ := check(snap(map[string]string{"bot": writer}, tc.allow), nil, today)
+			got := messages(errs)
+			if tc.want == "" && got != "" {
+				t.Errorf("want no errors, got:\n%s", got)
+			}
+			if tc.want != "" && !strings.Contains(got, tc.want) {
+				t.Errorf("want %q, got:\n%s", tc.want, got)
+			}
+		})
+	}
+}
+
+// sigs.k8s.io/yaml turns every mapping key into a JSON string, so a policy
+// holding both "7" and 7 has one claim to the check and another, by map
+// order, to Octo STS. Such a key fails whatever the order, in a policy, in a
+// mapping a merge key brings in, and in the allowlist.
+func TestRefusesNonStringKeys(t *testing.T) {
+	approved := strings.Replace(listed, `      subject: "1"`, "      subject: \"1\"\n      claim_pattern:\n        \"7\": approved", 1)
+	pinned := writer + "claim_pattern:\n  \"7\": approved\n"
+	for _, tc := range []struct {
+		name, policy, allow, want string
+	}{
+		{"an integer key beside its string", writer + "claim_pattern: {\"7\": approved, 7: \".*\"}\n", approved, "the key 7, which YAML reads as int"},
+		{"a YAML 1.1 boolean key", writer + "claim_pattern: {\"true\": approved, on: \".*\"}\n", approved, "which YAML reads as bool"},
+		{"a key a merge brings in", writer + "claim_pattern:\n  <<: {7: \".*\"}\n  \"7\": approved\n", approved, "the key 7, which YAML reads as int"},
+		{"an integer key in the allowlist", pinned, strings.Replace(approved, `"7": approved`, "7: approved", 1), "decoding the allowlist"},
+		{"string keys", pinned, approved, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			errs, _ := check(snap(map[string]string{"bot": tc.policy}, tc.allow), nil, today)
 			got := messages(errs)
 			if tc.want == "" && got != "" {
 				t.Errorf("want no errors, got:\n%s", got)

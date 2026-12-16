@@ -6,10 +6,13 @@
 # (caller: the policy's issuer, subject, audience, claim_pattern, app and
 # caller_repository fields, as the policy writes them), what it grants on mono,
 # and why it needs to write. A policy reaches mono when its repositories name
-# mono, its repository_ids hold mono's ID, it sets caller_repository, or it
-# names no repositories, which Octo STS reads as every repository. A policy
-# with no permissions grants "installation default": Octo STS then requests
-# no permission set, which GitHub reads as all of the installation's.
+# mono, its repository_ids hold mono's ID, it sets caller_repository without
+# pinning claim_pattern.repository_id to another repository's ID, or it names
+# no repositories, which Octo STS reads as every repository. A policy with no
+# permissions grants "installation default": Octo STS then requests an empty
+# permission set. GitHub documents an omitted set as all of the
+# installation's permissions and doesn't document an empty one, so the check
+# treats it as that as a precaution until the behavior is verified.
 #
 # .github/scripts/mono-write-scopes fails a policy that reaches mono with a
 # write grant unless its entry here matches its caller and grants, so a new
@@ -20,7 +23,10 @@
 # naming who holds the grant, and `until`, its last day (YYYY-MM-DD, UTC).
 # A passed date removes no grant. From the day after, the check fails every
 # pull request until the entry gains a reason or a later date, or the policy
-# loses the write (IE-2763). An entry whose policy no longer reaches mono with
+# loses the write (IE-2763). The date is checked when the check runs: a pull
+# request that passed on the last day can still merge the next day on that
+# result if its commits haven't changed, and the push run on main then
+# reports the expired entry. An entry whose policy no longer reaches mono with
 # a write only warns, whatever its date.
 
 write:

@@ -5,10 +5,12 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -196,12 +198,14 @@ func TestRun(t *testing.T) {
 	base := commit(t, repo, policyFiles(map[string]string{"bot": writer + "repositories: [stereo]\n"}, listed)...)
 	restored := commit(t, repo, policyFiles(map[string]string{"bot": writer}, listed)...)
 	unlisted := commit(t, repo, policyFiles(map[string]string{"50%": writer}, empty)...)
+	separators := commit(t, repo, policyFiles(map[string]string{"a,b:c": writer}, empty)...)
 	for _, tc := range []struct {
 		name string
 		args []string
 		want string
 	}{
 		{"escapes annotations", []string{repo, unlisted, "2027-01-15"}, "50%25 can grant"},
+		{"escapes the file property", []string{repo, separators, "2027-01-15"}, "file=.github/chainguard/a%2Cb%3Ac.sts.yaml::"},
 		{"compares with the base", []string{"-base", base, repo, restored, "2027-01-15"}, "under the entry left from before"},
 		{"passes without a base", []string{repo, restored, "2027-01-15"}, ""},
 	} {
@@ -268,4 +272,106 @@ func TestWorkflowComparesWithBase(t *testing.T) {
 	if !sawCandidate || !sawBase {
 		t.Errorf("want a candidate checkout and a run with -base HEAD^1; candidate %v, base %v", sawCandidate, sawBase)
 	}
+}
+
+// The checker is written from main's objects, never checked out: an
+// attribute merged into main that changes a checkout's bytes must not change
+// what the workflow builds, or the run on the pull request removing it.
+func TestWorkflowWritesCheckerFromObjects(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "workflows", "mono-write-scopes.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Env   map[string]string `json:"env"`
+			Steps []struct {
+				Name string         `json:"name"`
+				Uses string         `json:"uses"`
+				With map[string]any `json:"with"`
+				Run  string         `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	job := wf.Jobs["mono-write-scopes"]
+	var script string
+	for _, step := range job.Steps {
+		if strings.HasPrefix(step.Uses, "actions/checkout@") && step.With["path"] != "candidate" {
+			t.Errorf("step %q checks out %v; only the candidate may be checked out", step.Name, step.With["path"])
+		}
+		if step.Name == "Write the checker from main's objects" {
+			script = step.Run
+		}
+	}
+	if script == "" {
+		t.Fatal("no step writes the checker from main's objects")
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash is not on PATH")
+	}
+
+	const source = "package main\n\nfunc main() {}\n"
+	tree := []file{
+		{"100644", ".gitattributes", ".github/scripts/mono-write-scopes/main.go working-tree-encoding=UTF-16\n"},
+		{"100644", ".github/scripts/mono-write-scopes/go.mod", "module x\n"},
+		{"100644", ".github/scripts/mono-write-scopes/main.go", source},
+		{"100644", ".github/scripts/mono-write-scopes/testdata/a.yaml", "a: 1\n"},
+		{"100644", ".github/workflows/mono-write-scopes.yaml", "name: x\n"},
+		{"100644", ".github/workflows/other.yaml", "name: y\n"},
+	}
+	materialize := func(t *testing.T, files ...file) (string, error) {
+		t.Helper()
+		ws := t.TempDir()
+		trusted := filepath.Join(ws, "trusted")
+		gitFixture(t, ws, "", nil, "init", "-q", trusted)
+		gitFixture(t, trusted, "", nil, "update-ref", "refs/heads/main", commit(t, trusted, files...))
+		cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
+		cmd.Dir = ws
+		cmd.Env = append(os.Environ(), "CHECKER="+job.Env["CHECKER"], "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return ws, fmt.Errorf("%w: %s", err, out)
+		}
+		return ws, nil
+	}
+
+	t.Run("writes the blobs", func(t *testing.T) {
+		ws, err := materialize(t, tree...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkout := filepath.Join(ws, "checkout")
+		gitFixture(t, ws, "", nil, "clone", "-q", "--branch", "main", "trusted", checkout)
+		checkedOut, err := os.ReadFile(filepath.Join(checkout, ".github/scripts/mono-write-scopes/main.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(checkedOut) == source {
+			t.Fatal("the fixture needs a checkout that differs from the blob")
+		}
+		for _, f := range tree {
+			path := filepath.Join(ws, "source", f.path)
+			got, err := os.ReadFile(path)
+			switch {
+			case f.path == ".gitattributes" || f.path == ".github/workflows/other.yaml":
+				if err == nil {
+					t.Errorf("%s: written, want only the checker and its workflow", f.path)
+				}
+			case err != nil:
+				t.Errorf("%s: %v", f.path, err)
+			case string(got) != f.body:
+				t.Errorf("%s: got = %q, want = %q", f.path, got, f.body)
+			}
+		}
+	})
+
+	t.Run("refuses a symlink", func(t *testing.T) {
+		linked := append(slices.Clone(tree), file{"120000", ".github/scripts/mono-write-scopes/link.go", "/etc/passwd"})
+		if _, err := materialize(t, linked...); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+			t.Errorf("want a refused symlink, got %v", err)
+		}
+	})
 }
