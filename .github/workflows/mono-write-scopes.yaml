@@ -29,6 +29,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CHECKER: trusted/.github/scripts/mono-write-scopes
+      # Ignore any go.work above the checker. One merged into
+      # .github/scripts/ could otherwise replace a dependency of the checker
+      # that main's runs build and execute.
+      GOWORK: "off"
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:

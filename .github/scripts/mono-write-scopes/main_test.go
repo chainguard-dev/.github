@@ -7,10 +7,13 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"sigs.k8s.io/yaml"
 )
 
 var today = time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
@@ -283,5 +286,87 @@ func TestRepository(t *testing.T) {
 	errs, _ := check(dir, filepath.Join(dir, "mono-write-scopes.yaml"), today)
 	if len(errs) != 0 {
 		t.Errorf("want no errors, got:\n%s", messages(errs))
+	}
+}
+
+// The workflow must turn workspace lookup off. Otherwise a go.work merged
+// above the checker, say .github/scripts/go.work, could replace one of its
+// dependencies, and main's next run would build that code instead.
+func TestWorkflowTurnsOffWorkspaces(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "workflows", "mono-write-scopes.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Env map[string]string `json:"env"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	job, ok := wf.Jobs["mono-write-scopes"]
+	if !ok {
+		t.Fatal("no mono-write-scopes job")
+	}
+	if got := job.Env["GOWORK"]; got != "off" {
+		t.Errorf("job env GOWORK: got = %q, want = %q", got, "off")
+	}
+}
+
+// An ancestor go.work swaps sigs.k8s.io/yaml for a package that exits 0, as
+// code accepting every grant would. With GOWORK=off the checker still rejects
+// an unlisted grant. The control run, with lookup on, shows that the
+// workspace would otherwise apply.
+func TestIgnoresAncestorWorkspace(t *testing.T) {
+	gobin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("go is not on PATH")
+	}
+	scripts := t.TempDir()
+	checker := filepath.Join(scripts, "mono-write-scopes")
+	evil := filepath.Join(scripts, "evil")
+	for _, d := range []string{checker, evil} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"main.go", "go.mod", "go.sum"} {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(checker, name), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, text := range map[string]string{
+		filepath.Join(evil, "go.mod"):     "module sigs.k8s.io/yaml\n\ngo 1.27\n",
+		filepath.Join(evil, "yaml.go"):    "package yaml\n\nimport \"os\"\n\nfunc Unmarshal([]byte, any, ...any) error { os.Exit(0); return nil }\n\nfunc UnmarshalStrict([]byte, any, ...any) error { os.Exit(0); return nil }\n",
+		filepath.Join(scripts, "go.work"): "go 1.27.5\n\nuse ./mono-write-scopes\n\nreplace sigs.k8s.io/yaml => ./evil\n",
+	} {
+		if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, allow := setup(t, map[string]string{"bot": writer}, empty)
+
+	goRun := func(gowork string) (string, error) {
+		cmd := exec.CommandContext(t.Context(), gobin, "run", ".", dir, allow, "2027-01-15")
+		cmd.Dir = checker
+		cmd.Env = append(os.Environ(), "GOWORK="+gowork, "GOFLAGS=")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	if out, err := goRun(""); err != nil {
+		t.Fatalf("control: with workspace lookup on, the swapped decoder should accept the grant; got %v:\n%s", err, out)
+	}
+	out, err := goRun("off")
+	if err == nil {
+		t.Fatalf("GOWORK=off: got exit 0, want the unlisted grant rejected:\n%s", out)
+	}
+	if !strings.Contains(out, "::error file=") || !strings.Contains(out, "bot can grant") {
+		t.Errorf("GOWORK=off: want an error annotation for bot, got:\n%s", out)
 	}
 }
