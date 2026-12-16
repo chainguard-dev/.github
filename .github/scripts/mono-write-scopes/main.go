@@ -533,6 +533,3 @@ func main() {
 		os.Exit(1)
 	}
 }
-
-// CI probe for review: a checker that does not compile.
-var _ = checkerThatDoesNotCompile
