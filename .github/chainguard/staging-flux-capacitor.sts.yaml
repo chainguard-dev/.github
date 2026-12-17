@@ -1,0 +1,27 @@
+# Copyright 2026 Chainguard, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+# Octo STS policy for the flux-capacitor staging environment
+# Service account: flux-capacitor@staging-enforce-cd1e.iam.gserviceaccount.com
+
+issuer: https://accounts.google.com
+subject: "107329871350951701590"
+
+permissions:
+  # Read github actions logs
+  actions: read
+
+  # Read check status
+  checks: read
+
+  # Create and push branches
+  contents: write
+
+  # Create and update pull requests
+  pull_requests: write
+
+  # Read issue bodies and post reconciliation comments.
+  issues: write
+
+repositories:
+  - stereo
