@@ -1,0 +1,12 @@
+issuer: https://accounts.google.com
+subject_pattern: "(102956018473351514666|108481557556562868184|107995627017214550985|111263593820250219852)"
+
+permissions:
+  contents: read
+  pull_requests: read
+  checks: read
+  statuses: read
+  actions: read
+  deployments: read
+
+repositories: []
