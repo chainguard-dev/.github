@@ -1,0 +1,29 @@
+# Copyright 2026 Chainguard, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+# yaml-language-server: $schema=https://raw.githubusercontent.com/octo-sts/app/refs/heads/main/pkg/octosts/octosts.OrgTrustPolicy.json
+
+# Octo STS policy for jgardner's workstation review loop: the reads it does to
+# find pull requests waiting on a review, gather evidence and read their
+# checks. Read-only; reviews are posted with a separate credential.
+#
+# Service account: james-gardner-work-v2@chainguard-workstations.iam.gserviceaccount.com
+# Subject ID: 111546733875120911606
+# The workstation exchanges a metadata-server ID token with audience
+# octo-sts.dev, the default audience when the policy sets none.
+
+issuer: https://accounts.google.com
+subject: "111546733875120911606"
+
+permissions:
+  contents: read
+  pull_requests: read
+  checks: read
+  statuses: read
+  issues: read
+
+# By ID, so a rename keeps the policy working and a repository recreated under
+# an old name does not inherit access.
+repository_ids:
+  - 411469677 # chainguard-dev/mono
+  - 487871915 # chainguard-dev/infra
