@@ -89,9 +89,7 @@ repositories:
   - homebrew-private-tap
   - honk-test
   - iamguarded
-  - iamguarded-charts
   - iamguarded-containers
-  - iamguarded-tools
   - identity-reporter
   - image-release-stats
   - image-requests
