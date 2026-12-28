@@ -24,4 +24,5 @@ repositories:
   - gcrypt-openssl
   - iamguarded-containers
   - mono
+  - stereo
   - zulu-jdk
