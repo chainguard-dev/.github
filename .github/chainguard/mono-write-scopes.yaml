@@ -1,0 +1,200 @@
+# Copyright 2026 Chainguard, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+# The org trust policies in this directory that can get a write token on
+# chainguard-dev/mono, keyed by file name without .sts.yaml: who gets the token
+# (caller: the policy's issuer, subject, audience, claim_pattern, app and
+# caller_repository fields, as the policy writes them), what it grants on mono,
+# and why it needs to write. A policy reaches mono when its repositories name
+# mono, its repository_ids hold mono's ID, it sets caller_repository (whatever
+# its claim_pattern says, since Octo STS matches the claim's text but scopes
+# the token from its parsed value), or it names no repositories, which Octo
+# STS reads as every repository. A policy with no permissions grants
+# "installation default": Octo STS then requests an empty permission set. GitHub documents an omitted set as all of the
+# installation's permissions and doesn't document an empty one, so the check
+# treats it as that as a precaution until the behavior is verified.
+#
+# .github/scripts/mono-write-scopes fails a policy that reaches mono with a
+# write grant unless its entry here matches its caller and grants, so a new
+# caller or grant needs a fresh approval here. It also fails a policy that
+# Octo STS can't decode, and a policy file that is a symlink.
+#
+# An entry with no reason on record has `grandfathered` in place of `reason`,
+# naming who holds the grant, and `until`, its last day (YYYY-MM-DD, UTC).
+# A passed date removes no grant. From the day after, the check fails every
+# pull request until the entry gains a reason or a later date, or the policy
+# loses the write (IE-2763). The date is checked when the check runs: a pull
+# request that passed on the last day can still merge the next day on that
+# result if its commits haven't changed, and the push run on main then
+# reports the expired entry. An entry whose policy no longer reaches mono with
+# a write only warns, whatever its date.
+
+write:
+  alert-slack-bot-issues:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "115816735061299852605"
+    grants: ["issues: write"]
+    grandfathered: "Google subject 115816735061299852605, on mono"
+    until: "2027-03-31"
+  approver-bot:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "114898805784176589833"
+    grants: ["contents: write", "pull_requests: write"]
+    grandfathered: "approver-bot@prod-enforce-fabc.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  autofix:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject_pattern: "^(114301252256317020592|107457135590592364544)$"
+    grants: ["checks: write", "contents: write", "pull_requests: write", "workflows: write"]
+    grandfathered: "autofix@prod-enforce-fabc.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  confidence:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "109042772399487188202"
+    grants: ["checks: write", "pull_requests: write"]
+    grandfathered: "confidence@prod-enforce-fabc.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  dev-joedborg-confidence:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "118047872954112399052"
+    grants: ["issues: write"]
+    grandfathered: "confidence@borg-chainguard-dev.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  dev-mgreau-version-reconciler:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "115273003369436100204"
+    grants: ["pull_requests: write"]
+    grandfathered: "version-reconciler@mgreau85-chainguard.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  dev-mrisharma-skill-refresh:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "118221063163955114482"
+    grants: ["contents: write", "pull_requests: write"]
+    grandfathered: "mrisharma-skill-refresh@mrisharma-dev.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  dev-tcnghia-approver-bot:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "108253857776007391606"
+    grants: ["pull_requests: write"]
+    grandfathered: "approver@nghia-chainguard-ng.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  dev-tcnghia-pr-viz:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "112355324587027939118"
+    grants: ["pull_requests: write"]
+    grandfathered: "pr-viz@nghia-chainguard-ng.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  dev-tcnghia-reviewbot:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "115641465214975960824"
+    grants: ["checks: write", "pull_requests: write"]
+    grandfathered: "reviewbot@nghia-chainguard-ng.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  dev-vishal-chdhry-version-reconciler:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "104342291389537112327"
+    grants: ["pull_requests: write"]
+    grandfathered: "version-reconciler@vishal-chdhry-dev.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  label-syncer:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject_pattern: "100141704200657398121"
+    grants: ["issues: write", "pull_requests: write"]
+    grandfathered: "cron-github-label-syncer@internal-tools-1ho6.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  mcp-slack-bot:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject_pattern: "116341833399419050686"
+    grants: ["issues: write"]
+    grandfathered: "mcp-slack-bot-worker@internal-tools-1ho6.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  octo-sts-cleanup:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "101798790782455855833"
+      claim_pattern:
+        email: "octo-sts-policy-cleanup@octo-sts\\.iam\\.gserviceaccount\\.com"
+    grants: ["contents: write", "issues: write", "pull_requests: write"]
+    reason: >-
+      octo-sts.dev's monthly policy cleanup (octo-sts/app#1075), pinned by
+      email: pushes a branch removing unused trust policies, opens its pull
+      request and files issues for policies that only fail. It never merges.
+  package-update-validator:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "110959996406301074056"
+    grants: ["checks: write", "pull_requests: write", "workflows: write"]
+    grandfathered: "pkg-upd-validator@prod-enforce-fabc.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  pr-review-audit:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject_pattern: "105761415371577791996"
+    grants: ["issues: write", "pull_requests: write"]
+    grandfathered: "devops-github-audit-prs@internal-tools-1ho6.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  release-notes:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "114300023027344329792"
+    grants: ["issues: write", "pull_requests: write", "statuses: write"]
+    grandfathered: "devops-gh-rel-notes@internal-tools-1ho6.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  reviewbot:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "104454286738483875255"
+    grants: ["checks: write", "pull_requests: write"]
+    grandfathered: "reviewbot@prod-enforce-fabc.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  staging-approver-bot:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "104099575245879501824"
+    grants: ["contents: write", "pull_requests: write"]
+    grandfathered: "approver-bot@staging-enforce-cd1e.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  staging-autofix:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "118295070799166027529"
+    grants: ["checks: write", "contents: write", "pull_requests: write", "workflows: write"]
+    grandfathered: "autofix@staging-enforce-cd1e.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"
+  staging-reviewbot:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "108756776931572681189"
+    grants: ["checks: write", "pull_requests: write"]
+    grandfathered: "reviewbot@staging-enforce-cd1e.iam.gserviceaccount.com, on every repository"
+    until: "2027-03-31"
+  sync-github:
+    caller:
+      issuer: "https://token.actions.githubusercontent.com"
+      subject: "repo:chainguard-dev/infra:ref:refs/heads/main"
+      claim_pattern:
+        job_workflow_ref: "chainguard-dev/infra/.github/workflows/.terraform.yaml@.*"
+    grants: ["administration: write", "contents: write", "members: write", "organization_administration: write", "organization_custom_org_roles: write", "organization_custom_roles: write", "pages: write"]
+    reason: >-
+      chainguard-dev/infra's GitHub Terraform on main (github-iac), which
+      manages every repository's settings, rulesets and team access.
+  tidy-upper:
+    caller:
+      issuer: "https://accounts.google.com"
+      subject: "115029875307653690774"
+    grants: ["issues: write"]
+    grandfathered: "bot-tidy-upper@prod-enforce-fabc.iam.gserviceaccount.com, on mono"
+    until: "2027-03-31"

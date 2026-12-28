@@ -1,0 +1,197 @@
+# Copyright 2026 Chainguard, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+# An org trust policy here can grant write on chainguard-dev/mono without any
+# review from mono, which checks only its own .github/chainguard/. This holds
+# every such grant to .github/chainguard/mono-write-scopes.yaml (IE-2763).
+#
+# chainguard-dev/infra's "Mono write scopes" org ruleset requires this file
+# as a workflow pinned to main, so the run that gates a merge is main's copy
+# even when a pull request edits this file. The deciding job's checker comes
+# from main too, so a pull request supplies it only data: the checker reads
+# the merge commit's .github/chainguard as Git objects and never executes
+# anything from that checkout. A separate job writes the pull request's own
+# checker from the merge commit's objects, with the same script, then builds
+# and tests it, so a broken one fails before merge; it decides nothing. Neither job has secrets, and each has only contents: read. There
+# is no path filter, so both report on every pull request.
+name: Mono write scopes
+on:
+  pull_request:
+    branches: ['main']
+  push:
+    branches: ['main']
+
+permissions: {}
+
+jobs:
+  mono-write-scopes:
+    permissions:
+      contents: read # Clone the repository
+    name: Mono write scopes
+    runs-on: ubuntu-latest
+    env:
+      CHECKER: source/.github/scripts/mono-write-scopes
+      # Ignore any go.work above the checker. One merged into
+      # .github/scripts/ could otherwise replace a dependency of the checker
+      # that main's runs build and execute.
+      GOWORK: "off"
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            go.dev:443
+            dl.google.com:443
+            proxy.golang.org:443
+            release-assets.githubusercontent.com:443
+            storage.googleapis.com:443
+            sum.golang.org:443
+
+      # Main is fetched, not checked out, and the checker is written from its
+      # Git objects. A .gitattributes merged into main could otherwise change
+      # the bytes a checkout writes (working-tree-encoding, for one), and the
+      # checker would stop building, on the pull request removing the
+      # attribute too. The fetch sends the job's read-only token so the
+      # workflow also runs in a private copy, such as a rollout fixture. The
+      # header goes through GIT_CONFIG_* for this one command, so nothing
+      # writes the token to trusted/.git/config for a later step to read.
+      - name: Fetch main
+        env:
+          REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q trusted
+          auth=$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)
+          echo "::add-mask::${auth}"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+            git -C trusted fetch -q --depth=1 --no-tags "${REPOSITORY_URL}" +refs/heads/main:refs/heads/main
+
+      # The checker's tests read this workflow, so it's written too, each
+      # file at its path in the repository. The candidate-checker job runs
+      # this same script on the pull request's merge commit, so a tree this
+      # refuses there (a symlink, a submodule) fails before it can reach main.
+      - name: Write the checker from Git objects
+        env:
+          OBJECTS: trusted
+          REF: refs/heads/main
+        run: |
+          set -euo pipefail
+          mkdir source
+          git -C "${OBJECTS}" ls-tree -r -z "${REF}" -- .github/scripts/mono-write-scopes/ .github/workflows/mono-write-scopes.yaml |
+            while IFS= read -r -d '' record; do
+              read -r mode _ oid <<<"${record%%$'\t'*}"
+              path=${record#*$'\t'}
+              if [[ "${mode}" != 100644 && "${mode}" != 100755 ]]; then
+                echo "::error::${path} is not a regular file (mode ${mode})"
+                exit 1
+              fi
+              mkdir -p "source/$(dirname "${path}")"
+              git -C "${OBJECTS}" cat-file blob "${oid}" >"source/${path}"
+            done
+          test -f "${CHECKER}/go.mod"
+
+      # The merge commit, holding the policies and approvals main would have
+      # after this pull request merges, and its first parent, main before
+      # it. The checker reads both from Git's objects, never the checkout,
+      # which .gitattributes can make differ from the blobs Octo STS reads.
+      - name: Fetch the pull request's merge commit
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+          fetch-depth: 2
+
+      - uses: chainguard-actions/actions-setup-go@a23f604fa6ac04bc887d814b1cf828c9fbaf51a7 # v7.0.0
+        with:
+          go-version-file: ${{ env.CHECKER }}/go.mod
+          cache: false
+
+      - name: Test the checker
+        run: go -C "${CHECKER}" test ./...
+
+      # Today's date, not a fixed one: a pull request is held to the
+      # approvals in force when this runs. A result from an approval's last
+      # day still counts the next day if the commits haven't changed; the
+      # push run on main reports the expiry after merge. On a pull request,
+      # a grant main lacks needs an allowlist entry this pull request adds or
+      # changes.
+      - name: Check the policies that can write to mono
+        if: ${{ github.event_name == 'pull_request' }}
+        run: go -C "${CHECKER}" run . -base HEAD^1 "${GITHUB_WORKSPACE}/candidate" HEAD
+
+      - name: Check main's policies
+        if: ${{ github.event_name == 'push' }}
+        run: go -C "${CHECKER}" run . "${GITHUB_WORKSPACE}/trusted" refs/heads/main
+
+  # The job above builds main's checker, so a pull request that breaks the
+  # checker would pass it, and the next run on main would fail before it could
+  # check even the pull request reverting the break. This job builds and tests
+  # the pull request's own checker and workflow instead. It runs code from the
+  # pull request, so it gets no secrets, a read-only token that the checkout
+  # doesn't keep, and no part in the policy decision above, which still runs
+  # from main.
+  candidate-checker:
+    if: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read # Clone the repository
+    name: Candidate checker
+    runs-on: ubuntu-latest
+    env:
+      CHECKER: source/.github/scripts/mono-write-scopes
+      GOWORK: "off"
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            go.dev:443
+            dl.google.com:443
+            proxy.golang.org:443
+            release-assets.githubusercontent.com:443
+            storage.googleapis.com:443
+            sum.golang.org:443
+
+      # Only the checkout's Git objects are used: the checker is written from
+      # them exactly as the job above writes main's, so this job builds the
+      # bytes, and refuses the modes, that the job above will after merge.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Write the checker from Git objects
+        env:
+          OBJECTS: candidate
+          REF: HEAD
+        run: |
+          set -euo pipefail
+          mkdir source
+          git -C "${OBJECTS}" ls-tree -r -z "${REF}" -- .github/scripts/mono-write-scopes/ .github/workflows/mono-write-scopes.yaml |
+            while IFS= read -r -d '' record; do
+              read -r mode _ oid <<<"${record%%$'\t'*}"
+              path=${record#*$'\t'}
+              if [[ "${mode}" != 100644 && "${mode}" != 100755 ]]; then
+                echo "::error::${path} is not a regular file (mode ${mode})"
+                exit 1
+              fi
+              mkdir -p "source/$(dirname "${path}")"
+              git -C "${OBJECTS}" cat-file blob "${oid}" >"source/${path}"
+            done
+          test -f "${CHECKER}/go.mod"
+
+      - uses: chainguard-actions/actions-setup-go@a23f604fa6ac04bc887d814b1cf828c9fbaf51a7 # v7.0.0
+        with:
+          go-version-file: ${{ env.CHECKER }}/go.mod
+          cache: false
+
+      - name: Build and test the pull request's checker
+        run: |
+          set -euo pipefail
+          go -C "${CHECKER}" vet ./...
+          go -C "${CHECKER}" test ./...
