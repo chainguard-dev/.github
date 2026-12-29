@@ -10,6 +10,7 @@ permissions:
   actions: read # required to read repository environments (github_repository_environment); see "Get an environment" fine-grained token requirements in GitHub's REST docs
   administration: write # required to manage the repository
   contents: write # required per terraform docs (https://registry.terraform.io/providers/integrations/github/latest/docs/resources/repository)
+  environments: write # required to manage environment variables (github_actions_environment_variable); see "Create an environment variable" fine-grained token requirements in GitHub's REST docs
   members: write # to add/remove GitHub members
   metadata: read # to read metadata about the org
   organization_administration: write # required to manage organization rulesets

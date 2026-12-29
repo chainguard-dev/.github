@@ -9,6 +9,7 @@ claim_pattern:
 permissions:
   actions: read # required to read repository environments (github_repository_environment); see "Get an environment" fine-grained token requirements in GitHub's REST docs
   administration: read # required to read the repository
+  environments: read # required to read environment variables (github_actions_environment_variable); see "Get an environment variable" fine-grained token requirements in GitHub's REST docs
   members: read # to read GitHub members information
   metadata: read # to read metadata about the org
   organization_administration: read # to list the org's app installations
