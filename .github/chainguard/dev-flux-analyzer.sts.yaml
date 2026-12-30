@@ -1,0 +1,21 @@
+# Copyright 2026 Chainguard, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+# Octo STS policy for the flux-capacitor request analyzer in the shared dev
+# environment.
+# Service account: flux-capacitor@dev-flux-capacitor.iam.gserviceaccount.com
+#
+# One policy applies its permissions to every repository it lists, so both
+# reads below apply to both repositories. The analyzer needs contents read on
+# grass (the grading procedure) and issues read on image-requests.
+
+issuer: https://accounts.google.com
+subject: "116561376129820467256"
+
+permissions:
+  contents: read
+  issues: read
+
+repositories:
+  - grass
+  - image-requests
